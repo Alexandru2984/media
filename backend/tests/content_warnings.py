@@ -68,7 +68,7 @@ def check_content_warnings(base, ids, tokens, sql, database, environment, root, 
     request("PUT", path, {"content": "Warning fixture body", "content_warning": label})
     # Real public HTML uses native details, but exposes only the advisory in
     # declared metadata. The image URL/description must not enter the preview.
-    image_id, image_url = sql(f"SELECT id,image_url FROM posts WHERE user_id='{ids['public']}' AND image_url IS NOT NULL LIMIT 1", database).split("\t")
+    image_id, image_url = sql(f"SELECT p.id,p.image_url FROM posts p JOIN managed_uploads u ON u.post_id=p.id AND u.url=p.image_url AND u.state='attached' WHERE p.user_id='{ids['public']}' ORDER BY p.id LIMIT 1", database).split("\t")
     request("PUT", "/api/posts/"+image_id, {"content": "Sensitive body metadata marker", "image_url": image_url, "image_alt": "Sensitive image metadata marker", "content_warning": label})
     with urllib.request.urlopen(base+"/post/"+image_id, timeout=10) as response:
         rendered = response.read().decode()
