@@ -25,6 +25,32 @@ recovery work remain open.
 
 ## Scope and limitations
 
+### Notification inbox boundaries and stale state, 2026-11-23
+
+The inbox and navbar now reject responses from an older request, prior account,
+auth-loading state or unmounted component. Real browser cases cover reordered
+badge requests and delayed account-A data arriving after logout/login as account B.
+This repairs client state isolation; the existing server ownership predicate was
+already present and was not an IDOR finding.
+
+List, unread count, individual read/unread writes and bulk marking share the
+same block/mute predicate. Mutations still require an active session and exact
+origin. Foreign/missing/hidden notification IDs return 404 for read-state writes;
+owner-scoped deletion remains available even for hidden items. Bulk marking
+excludes blocked/muted actors and includes visible rows outside the active UI
+filter, which is disclosed in the interface. Filters accept only three status
+and four category values, using fixed SQL predicates and bound account/pagination
+values. Invalid filters return 400; page size remains at most 50, offset at most
+500 and existing retention at most 500 rows. No schema, audience or email change.
+
+The new disposable suite adds 73 actual HTTP checks, including idempotent writes,
+foreign IDs, missing authentication, hostile origins, both block directions,
+mutes, pagination and real like/unlike event generation. Full checks total 450.
+Fresh npm audit remains zero; the existing optional SQLite RustSec finding and
+Chrono maintenance warning remain visible. This is a targeted review, not a claim
+that all security backlog is resolved. See the
+[verified notification release](RELEASE_2026-11-23_NOTIFICATIONS.md).
+
 ### Public profile details, warnings and bookmark serialization, 2026-11-23
 
 Optional display names, pronouns and locations are bounded single-line Unicode

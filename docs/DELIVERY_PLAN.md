@@ -68,8 +68,16 @@ a legacy hostname in local configuration is not evidence of an active provider.
   HTTP checks, plus responsive profile/warning browser workflows. See the
   [current release record](RELEASE_2026-11-23_PROFILES_WARNINGS.md).
 
+- The notification inbox now has URL-backed read-state/activity filters,
+  read/unread toggles, correct post destinations, refresh/retry and prefix refill
+  after mutations. Lists and badges discard superseded/prior-viewer responses;
+  listing/count/read writes share block/mute policy. Mobile request actions fit
+  at 320 px. Current validation passes 86 Rust, 49 Node and 450 disposable HTTP
+  checks, plus eleven inbox browser cases locally and on Cloudflare assets.
+  See the [notification release](RELEASE_2026-11-23_NOTIFICATIONS.md).
+
 This is a verified release increment, not completion of every backlog item.
-The [profile/warning release report](RELEASE_2026-11-23_PROFILES_WARNINGS.md) records the current
+The [notification release report](RELEASE_2026-11-23_NOTIFICATIONS.md) records the current
 artifacts, validation scope, Cloudflare constraint and remaining work. Earlier
 release reports are historical snapshots.
 
@@ -83,7 +91,7 @@ release reports are historical snapshots.
 | Retired / excluded | Historical Brevo authentication failures | Superseded by operator clarification: unused for months, excluded from active incidents and release gates. Current email delivery is unverified. |
 | P2 | CSP permits inline scripts for Cloudflare challenges | Current public header confirmed. Coordinate an edge nonce/hash-compatible policy before tightening; do not silently break the challenge. |
 | P2 | Auth throttling depends heavily on shared infrastructure | Add durable account-aware budgets, passkeys/TOTP, breached-password checks and login alerts. |
-| P2 — expanded; CI pending | Audience coverage still needs broader automation | The current disposable matrix has 377 HTTP checks across media, identity, posts, profiles and collections; broader moderation/operational CI remains in the final phase. |
+| P2 — expanded; CI pending | Audience coverage still needs broader automation | The current disposable matrix has 450 HTTP checks across media, identity, posts, profiles, collections and notifications; broader moderation/operational CI remains in the final phase. |
 | Supply chain — open | One optional SQLite lockfile finding and a Chrono maintenance warning remain | Seven earlier findings were patched. Fresh RustSec audit still reports the uncompiled SQLite binding and Chrono warning; npm audit reports zero. No full-lockfile clean-audit claim. |
 | Product — delivered | Editorial landing replaced the earlier generic presentation | Interactive product examples and responsive light/dark layouts are live and browser-verified. |
 | Correctness — fixed | Search and list continuation needed sequencing/offset fixes | Stale query/viewer responses are guarded; consumed-row offsets and saved-list refresh after removal are implemented. Cursor pagination remains future work. |
@@ -106,7 +114,7 @@ release reports are historical snapshots.
    content warnings are delivered. Next: multiple images with derivatives,
    mentions and notification quiet hours. Design each
    storage migration and its rollback separately.
-5. **Interaction.** Polls, mentions, threaded replies, notification quiet hours,
+5. **Interaction.** Inbox filtering/read-state workflows are delivered. Next: polls, mentions, threaded replies, notification quiet hours,
    saved searches and transparent suggested follows. Build anti-spam quotas and
    block/private-account enforcement into each feature.
 6. **Identity and operations.** Add passkeys/MFA and recovery codes,

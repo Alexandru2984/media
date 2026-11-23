@@ -1,5 +1,19 @@
 # Product, Security, Design, and SEO Roadmap
 
+**2026-11-23 notification inbox:** all/unread/read and follow/like/comment filters
+are stored in the URL and respect browser history. Read/unread toggles, retry,
+refresh and direct post links are delivered. List and badge responses are scoped
+to the current account and request. Shared server block/mute predicates now also
+cover read-state mutations and bulk marking. Deleted/read-out rows refill from
+the beginning; consumed offsets remain separate from deduplicated display rows.
+Request controls fit 320 px and expose keyboard labels. No schema migration is
+needed; export remains v12. Verification passes 86 Rust, 49 Node, 450 disposable
+HTTP checks and eleven browser cases locally and on Cloudflare assets, plus ten
+publishing regressions and four actual public browser checks. See the
+[current release and rollback limits](RELEASE_2026-11-23_NOTIFICATIONS.md).
+Multiple images, mentions/polls and notification quiet hours remain next;
+SEO expansion and CI setup remain last.
+
 **2026-11-23 profile details and content warnings:** profiles now support an
 optional display name, pronouns, location and a validated public HTTPS website.
 The editor discloses that these fields remain public on private accounts. Core
