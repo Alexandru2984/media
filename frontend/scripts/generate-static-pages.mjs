@@ -101,7 +101,7 @@ const routes = [
     heading: 'Răspunsuri directe pentru contul și siguranța ta.',
     sections: [
       ['Acces la cont', 'Sesiunile folosesc cookie-uri HttpOnly. Dintr-o sesiune activă poți schimba parola și revoca dispozitivele necunoscute. Recuperarea necesită acces la adresa de email a contului.'],
-      ['Notificări și vizibilitate', 'Poți controla separat notificările viitoare și poți limita conținutul prin profilul privat.'],
+      ['Notificări', 'Inboxul funcționează independent de email. Poți filtra notificările după starea citită/necitită și după urmăriri, aprecieri sau comentarii. Vezi deschide postarea pentru aprecieri și comentarii. Poți marca o notificare din nou ca necitită sau o poți șterge. Marchează toate ca citite include notificările vizibile din afara filtrului, excluzând conturile blocate și silențiate. Inboxul păstrează până la 500 de notificări recente. Din setările profilului poți opri separat notificările viitoare.'],
       ['O postare în prim-plan', 'Poți fixa o singură postare proprie la începutul profilului. O alegere nouă o înlocuiește pe cea anterioară; vizibilitatea contului și ordinea cronologică a feedului rămân aceleași.'],
       ['Colecții private de postări salvate', 'Poți crea până la 30 de colecții cu nume de 1–60 de caractere. Fiecare salvare are o singură colecție opțională. Ștergerea colecției păstrează postările salvate, iar exportul include numele și încadrările private.'],
       ['Personalizează profilul', 'Poți adăuga opțional un nume afișat, pronume, o localitate și un website HTTPS. Aceste detalii sunt publice chiar pentru conturi private și pot fi șterse prin editare.'],

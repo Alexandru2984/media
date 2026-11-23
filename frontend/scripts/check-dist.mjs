@@ -8,6 +8,7 @@ const assetsRoot = resolve(distRoot, 'assets');
 const publicRoutes = ['', 'despre', 'reguli', 'confidentialitate', 'termeni', 'ajutor'];
 const requiredRouteCopy = new Map([
   ['confidentialitate', ['Stocare temporară în browser', 'Profiluri și linkuri publice', 'Linkuri de postare']],
+  ['ajutor', ['Poți filtra notificările', '500 de notificări recente']],
 ]);
 const budgets = {
   entryJavaScript: 130_000,
