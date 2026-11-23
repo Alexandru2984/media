@@ -35,7 +35,7 @@ const sections = [
   {
     id: 'notificari',
     title: 'Notificări',
-    paragraphs: ['Inboxul din aplicație funcționează independent de email. Din Setări → Notificări poți opri separat cererile de urmărire, acceptările, urmăritorii noi, aprecierile și comentariile. Preferința se aplică evenimentelor viitoare și nu rescrie istoricul existent.'],
+    paragraphs: ['Inboxul din aplicație funcționează independent de email. Poți filtra notificările după starea citită/necitită și după urmăriri, aprecieri sau comentarii. Vezi deschide postarea pentru aprecieri și comentarii. Poți marca o notificare din nou ca necitită sau o poți șterge. Marchează toate ca citite se aplică tuturor notificărilor vizibile, inclusiv celor din afara filtrului; conturile blocate și silențiate sunt excluse. Inboxul păstrează până la 500 de notificări recente. Din Setări → Notificări poți opri separat cererile de urmărire, acceptările, urmăritorii noi, aprecierile și comentariile. Preferința se aplică evenimentelor viitoare și nu rescrie istoricul existent.'],
   },
   {
     id: 'siguranta',

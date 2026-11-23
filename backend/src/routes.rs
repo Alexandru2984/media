@@ -162,6 +162,10 @@ pub fn create_routes(pool: MySqlPool, expected_origin: HeaderValue) -> Router {
             put(notifications::mark_notification_read),
         )
         .route(
+            "/notifications/:id/unread",
+            put(notifications::mark_notification_unread),
+        )
+        .route(
             "/notifications/:id",
             delete(notifications::delete_notification),
         )

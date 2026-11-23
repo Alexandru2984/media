@@ -6,7 +6,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::{query, query_as, query_scalar, MySql, MySqlPool, Transaction};
+use sqlx::{query, query_as, query_scalar, MySql, MySqlPool, QueryBuilder, Transaction};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -16,6 +16,62 @@ use crate::{
 };
 
 const MAXIMUM_NOTIFICATIONS_PER_ACCOUNT: i64 = 500;
+
+// Listing, badges and read-state mutations share the same block/mute boundary.
+// Every query using this fragment first binds the authenticated recipient.
+const VISIBLE_NOTIFICATION: &str = "
+    AND NOT EXISTS (
+        SELECT 1 FROM user_blocks block_pair
+        WHERE (block_pair.blocker_id = n.recipient_id AND block_pair.blocked_id = n.actor_id)
+           OR (block_pair.blocker_id = n.actor_id AND block_pair.blocked_id = n.recipient_id)
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM user_mutes mute_pair
+        WHERE mute_pair.muter_id = n.recipient_id AND mute_pair.muted_id = n.actor_id
+    )";
+
+#[derive(Debug, PartialEq)]
+struct InboxFilter<'a> {
+    status: &'a str,
+    category: &'a str,
+}
+
+impl<'a> InboxFilter<'a> {
+    fn parse(params: &'a HashMap<String, String>) -> Result<Self, StatusCode> {
+        let status = params.get("status").map(String::as_str).unwrap_or("all");
+        let category = params.get("category").map(String::as_str).unwrap_or("all");
+        if !matches!(status, "all" | "unread" | "read")
+            || !matches!(category, "all" | "follows" | "likes" | "comments")
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        Ok(Self { status, category })
+    }
+
+    fn apply(&self, query: &mut QueryBuilder<MySql>) {
+        match self.status {
+            "unread" => {
+                query.push(" AND n.read_at IS NULL");
+            }
+            "read" => {
+                query.push(" AND n.read_at IS NOT NULL");
+            }
+            _ => {}
+        }
+        match self.category {
+            "follows" => {
+                query.push(" AND n.kind IN ('follow_request', 'follow_accepted', 'new_follower')");
+            }
+            "likes" => {
+                query.push(" AND n.kind = 'post_like'");
+            }
+            "comments" => {
+                query.push(" AND n.kind = 'post_comment'");
+            }
+            _ => {}
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NotificationKind {
@@ -329,35 +385,31 @@ pub async fn list_notifications(
         MAXIMUM_NOTIFICATIONS_PER_ACCOUNT,
     )?;
 
-    let rows = query_as::<_, NotificationRow>(
+    let filter = InboxFilter::parse(&params)?;
+    let mut statement = QueryBuilder::<MySql>::new(
         "SELECT n.id, n.kind, n.post_id, (n.read_at IS NOT NULL) AS is_read,
                 n.created_at, actor.id AS actor_id,
                 actor.username AS actor_username,
                 actor.avatar_url AS actor_avatar_url
          FROM notifications n
          INNER JOIN users actor ON actor.id = n.actor_id
-         WHERE n.recipient_id = ?
-           AND NOT EXISTS (
-               SELECT 1 FROM user_blocks block_pair
-               WHERE (block_pair.blocker_id = n.recipient_id AND block_pair.blocked_id = n.actor_id)
-                  OR (block_pair.blocker_id = n.actor_id AND block_pair.blocked_id = n.recipient_id)
-           )
-           AND NOT EXISTS (
-               SELECT 1 FROM user_mutes mute_pair
-               WHERE mute_pair.muter_id = n.recipient_id AND mute_pair.muted_id = n.actor_id
-           )
-         ORDER BY n.created_at DESC, n.id DESC
-         LIMIT ? OFFSET ?",
-    )
-    .bind(&user_id)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&pool)
-    .await
-    .map_err(|error| {
-        tracing::error!(error = %error, "failed to fetch notifications");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
+         WHERE n.recipient_id = ",
+    );
+    statement.push_bind(&user_id).push(VISIBLE_NOTIFICATION);
+    filter.apply(&mut statement);
+    statement
+        .push(" ORDER BY n.created_at DESC, n.id DESC LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset);
+    let rows = statement
+        .build_query_as::<NotificationRow>()
+        .fetch_all(&pool)
+        .await
+        .map_err(|error| {
+            tracing::error!(error = %error, "failed to fetch notifications");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
 
     Ok(Json(
         rows.into_iter()
@@ -382,27 +434,18 @@ pub async fn unread_notification_count(
     headers: HeaderMap,
 ) -> Result<Json<Value>, StatusCode> {
     let user_id = get_current_user(&pool, &headers).await?;
-    let count: i64 = query_scalar(
-        "SELECT COUNT(*)
-         FROM notifications n
-         WHERE n.recipient_id = ? AND n.read_at IS NULL
-           AND NOT EXISTS (
-               SELECT 1 FROM user_blocks block_pair
-               WHERE (block_pair.blocker_id = n.recipient_id AND block_pair.blocked_id = n.actor_id)
-                  OR (block_pair.blocker_id = n.actor_id AND block_pair.blocked_id = n.recipient_id)
-           )
-           AND NOT EXISTS (
-               SELECT 1 FROM user_mutes mute_pair
-               WHERE mute_pair.muter_id = n.recipient_id AND mute_pair.muted_id = n.actor_id
-           )",
-    )
-    .bind(&user_id)
-    .fetch_one(&pool)
-    .await
-    .map_err(|error| {
-        tracing::error!(error = %error, "failed to count unread notifications");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
+    let mut statement = QueryBuilder::<MySql>::new(
+        "SELECT COUNT(*) FROM notifications n WHERE n.read_at IS NULL AND n.recipient_id = ",
+    );
+    statement.push_bind(&user_id).push(VISIBLE_NOTIFICATION);
+    let count = statement
+        .build_query_scalar::<i64>()
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| {
+            tracing::error!(error = %error, "failed to count unread notifications");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
     Ok(Json(json!({ "count": count })))
 }
 
@@ -411,27 +454,45 @@ pub async fn mark_notification_read(
     Path(notification_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, StatusCode> {
-    if Uuid::parse_str(&notification_id).is_err() {
+    set_notification_read(&pool, &headers, &notification_id, true).await
+}
+
+pub async fn mark_notification_unread(
+    State(pool): State<MySqlPool>,
+    Path(notification_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    set_notification_read(&pool, &headers, &notification_id, false).await
+}
+
+async fn set_notification_read(
+    pool: &MySqlPool,
+    headers: &HeaderMap,
+    notification_id: &str,
+    read: bool,
+) -> Result<Json<Value>, StatusCode> {
+    let user_id = get_current_user(pool, headers).await?;
+    if Uuid::parse_str(notification_id).is_err() {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let user_id = get_current_user(&pool, &headers).await?;
-    let updated = query(
-        "UPDATE notifications SET read_at = COALESCE(read_at, ?)
-         WHERE id = ? AND recipient_id = ?",
-    )
-    .bind(Utc::now())
-    .bind(&notification_id)
-    .bind(&user_id)
-    .execute(&pool)
-    .await
-    .map_err(|error| {
-        tracing::error!(error = %error, "failed to mark notification read");
+    let mut statement = QueryBuilder::<MySql>::new("UPDATE notifications n SET read_at = IF(");
+    statement
+        .push_bind(read)
+        .push(", COALESCE(n.read_at, ")
+        .push_bind(Utc::now())
+        .push("), NULL) WHERE n.id = ")
+        .push_bind(notification_id)
+        .push(" AND n.recipient_id = ")
+        .push_bind(&user_id)
+        .push(VISIBLE_NOTIFICATION);
+    let updated = statement.build().execute(pool).await.map_err(|error| {
+        tracing::error!(error = %error, "failed to update notification read state");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
     if updated.rows_affected() != 1 {
         return Err(StatusCode::NOT_FOUND);
     }
-    Ok(Json(json!({ "read": true })))
+    Ok(Json(json!({ "read": read })))
 }
 
 pub async fn mark_all_notifications_read(
@@ -439,15 +500,13 @@ pub async fn mark_all_notifications_read(
     headers: HeaderMap,
 ) -> Result<Json<Value>, StatusCode> {
     let user_id = get_current_user(&pool, &headers).await?;
-    let updated = query(
-        "UPDATE notifications SET read_at = ?
-         WHERE recipient_id = ? AND read_at IS NULL",
-    )
-    .bind(Utc::now())
-    .bind(&user_id)
-    .execute(&pool)
-    .await
-    .map_err(|error| {
+    let mut statement = QueryBuilder::<MySql>::new("UPDATE notifications n SET read_at = ");
+    statement
+        .push_bind(Utc::now())
+        .push(" WHERE n.read_at IS NULL AND n.recipient_id = ")
+        .push_bind(&user_id)
+        .push(VISIBLE_NOTIFICATION);
+    let updated = statement.build().execute(&pool).await.map_err(|error| {
         tracing::error!(error = %error, "failed to mark all notifications read");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
@@ -480,8 +539,37 @@ pub async fn delete_notification(
 
 #[cfg(test)]
 mod tests {
-    use super::{notification_event_key, NotificationKind, NotificationPreferences};
+    use super::{notification_event_key, InboxFilter, NotificationKind, NotificationPreferences};
     use serde_json::json;
+    use std::collections::HashMap;
+
+    #[test]
+    fn inbox_filters_accept_only_known_values() {
+        assert_eq!(
+            InboxFilter::parse(&HashMap::new()).unwrap(),
+            InboxFilter {
+                status: "all",
+                category: "all"
+            }
+        );
+        for status in ["all", "read", "unread"] {
+            for category in ["all", "follows", "likes", "comments"] {
+                let params = HashMap::from([
+                    ("status".into(), status.into()),
+                    ("category".into(), category.into()),
+                ]);
+                assert!(InboxFilter::parse(&params).is_ok());
+            }
+        }
+        for key in ["status", "category"] {
+            for invalid in ["", "ALL", "post_like", "unread OR 1=1", "all\0"] {
+                assert_eq!(
+                    InboxFilter::parse(&HashMap::from([(key.into(), invalid.into())])),
+                    Err(axum::http::StatusCode::BAD_REQUEST)
+                );
+            }
+        }
+    }
 
     #[test]
     fn event_keys_group_repeated_interactions() {

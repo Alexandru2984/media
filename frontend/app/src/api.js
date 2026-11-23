@@ -233,8 +233,8 @@ class ApiService {
   }
 
   // Notifications
-  async getNotifications(limit = 20, offset = 0) {
-    return this.request(withQuery('/notifications', { limit, offset }));
+  async getNotifications(limit = 20, offset = 0, status = 'all', category = 'all') {
+    return this.request(withQuery('/notifications', { limit, offset, status, category }));
   }
 
   async getUnreadNotificationCount() {
@@ -243,6 +243,12 @@ class ApiService {
 
   async markNotificationRead(notificationId) {
     return this.request(`/notifications/${encodePathSegment(notificationId)}/read`, {
+      method: 'PUT',
+    });
+  }
+
+  async markNotificationUnread(notificationId) {
+    return this.request(`/notifications/${encodePathSegment(notificationId)}/unread`, {
       method: 'PUT',
     });
   }

@@ -384,6 +384,8 @@ def main():
                 print(f"image_alt_checks={alt_checks}; passed; validation, upload, feeds, search, saved, privacy, escaping, replacement and export v12")
                 from content_warnings import check_content_warnings
                 check_content_warnings(base, ids, tokens, sql, database, environment, root, log)
+                from notification_inbox import check_notification_inbox
+                check_notification_inbox(base, ids, tokens, sql, database)
                 from profile_details import check_profile_details
                 check_profile_details(base, ids, tokens, sql, database, environment, root, log)
                 from saved_collections import check_saved_collections

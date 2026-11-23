@@ -1,5 +1,5 @@
 import { A, useLocation, useNavigate } from '@solidjs/router';
-import { createEffect, createSignal, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createSignal, on, onCleanup, onMount, Show } from 'solid-js';
 import { api } from '../api';
 import { requestComposerFocus } from '../utils/composerFocus';
 import { useAuth } from '../AuthContext';
@@ -33,17 +33,23 @@ export default function Navbar() {
   const navigate = useNavigate();
   const location = useLocation();
   const [unreadNotifications, setUnreadNotifications] = createSignal(0);
-  let loadedForUser = null;
+  let alive = true, unreadVersion = 0;
+  onCleanup(() => { alive = false; unreadVersion++; });
 
   const refreshUnreadNotifications = async () => {
-    if (!auth.isAuthenticated()) {
+    const viewer = auth.user()?.id;
+    const version = ++unreadVersion;
+    const current = () => alive && !auth.loading() && auth.user()?.id === viewer && version === unreadVersion;
+    if (!viewer || auth.loading()) {
       setUnreadNotifications(0);
       return;
     }
     try {
       const result = await api.getUnreadNotificationCount();
-      setUnreadNotifications(Number(result.count) || 0);
+      if (current()) setUnreadNotifications(Number(result.count) || 0);
     } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) setUnreadNotifications(0);
       if (error.status !== 401) console.error('Failed to refresh unread notifications:', error);
     }
   };
@@ -52,14 +58,11 @@ export default function Navbar() {
     if (document.visibilityState === 'visible') void refreshUnreadNotifications();
   };
 
-  createEffect(() => {
-    const userId = auth.user()?.id || null;
-    if (userId !== loadedForUser) {
-      loadedForUser = userId;
-      if (userId) void refreshUnreadNotifications();
-      else setUnreadNotifications(0);
-    }
-  });
+  createEffect(on(() => [auth.loading(), auth.user()?.id], () => {
+    unreadVersion++;
+    setUnreadNotifications(0);
+    void refreshUnreadNotifications();
+  }));
 
   onMount(() => {
     const timer = window.setInterval(refreshWhenVisible, 60_000);

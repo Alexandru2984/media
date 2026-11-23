@@ -69,6 +69,20 @@ across discovery, profiles, interactions, comments, and direct-message APIs
 rather than only in the interface. A private, responsive notification inbox
 groups follow requests, accepted requests, new followers, likes, and comments;
 the navbar exposes a bounded unread counter without relying on SMTP delivery.
+The inbox supports URL-backed all/unread/read and follow/like/comment filters,
+read/unread toggles, refresh/retry and direct links to the relevant post.
+Read-state writes and unread counts use the list's block/mute policy; bulk marking
+covers all visible notifications, including outside the active filter. Listing
+and badge requests discard superseded results and prior-account responses.
+Pagination consumes server rows independently of duplicate rendering and reloads
+up to 50 rows from the beginning after mutations. Concurrent insertions can still
+shift later offset pages; refresh obtains the current ordering. No schema change
+is required for these inbox additions.
+Browser checks for this workflow:
+`MEDIA_PLAYWRIGHT_MODULE=/path/to/playwright MEDIA_CHROMIUM_PATH=/path/to/chrome node frontend/scripts/check-notifications.cjs`.
+Use `MEDIA_PREVIEW_URL` to target a local preview or the deployed assets; API
+responses are fixtures and no production account is created.
+
 Granular account settings let members independently disable future follow-request,
 follow-acceptance, new-follower, like, or comment notifications without rewriting
 their existing notification history.
