@@ -76,9 +76,10 @@ separate operator decision.
 
 All repository findings above are fixed on `main` and **live since 2026-12-24**,
 release `20261224T195712Z-1d25760`: four migrations after a restore-verified
-backup, API, web app, then the Nginx site. Two temporary members on the public
+backup, API, web app, then the Nginx site. Temporary members on the public
 address confirmed live messages, posts, poll votes, comments, notifications,
-two-factor sign-in, refusal of a signed-out session and `noindex` by default.
+turning two-factor on and off, refusal of a signed-out session and `noindex` by
+default. Signing in with a second factor was checked on the demo stack only.
 All temporary accounts were removed and every application table is empty again.
 
 | Check on the remediated revision | Result |
