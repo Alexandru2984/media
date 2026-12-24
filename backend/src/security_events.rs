@@ -23,6 +23,10 @@ pub enum SecurityEventKind {
     EmailVerified,
     AccountDataExported,
     PrivacyChanged,
+    TwoFactorEnabled,
+    TwoFactorDisabled,
+    RecoveryCodeUsed,
+    RecoveryCodesReplaced,
 }
 
 impl SecurityEventKind {
@@ -41,6 +45,10 @@ impl SecurityEventKind {
             Self::EmailVerified => "email_verified",
             Self::AccountDataExported => "account_data_exported",
             Self::PrivacyChanged => "privacy_changed",
+            Self::TwoFactorEnabled => "two_factor_enabled",
+            Self::TwoFactorDisabled => "two_factor_disabled",
+            Self::RecoveryCodeUsed => "recovery_code_used",
+            Self::RecoveryCodesReplaced => "recovery_codes_replaced",
         }
     }
 }

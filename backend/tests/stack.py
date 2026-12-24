@@ -140,6 +140,7 @@ def disposable_stack(port=None, origin=DEFAULT_ORIGIN, extra_environment=None):
                 "CORS_ORIGIN": origin, "APP_URL_LOCAL": origin,
                 "SMTP_SERVER": "smtp.example.invalid", "SMTP_USERNAME": "fixture", "SMTP_PASSWORD": "fixture",
                 "FROM_EMAIL": "fixture@example.invalid", "UPLOAD_MAINTENANCE_ENABLED": "false",
+                "ACCOUNT_SECRET_KEY": secrets.token_hex(32),
                 "FRONTEND_SHELL_PATH": str(shell), **(extra_environment or {}),
             }
             applied = subprocess.run([str(binaries / "migrate"), "apply", name], cwd=root, env=environment, capture_output=True, text=True)

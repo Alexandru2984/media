@@ -16,6 +16,7 @@ use crate::{
         revoke_current_session, session_cookie, session_idle_cutoff,
     },
     email::EmailService,
+    enforcement,
     events::{publish, Signal},
     limits::{
         clear_credential_failures, credential_attempt_allowed, email_budget_allows,
@@ -32,6 +33,7 @@ use crate::{
         SECURITY_EVENT_RETENTION_DAYS,
     },
     tokens::{generate_one_time_token, hash_one_time_token},
+    two_factor,
     upload_lifecycle::{
         attach_avatar_upload, cleanup_queued_upload_deletions, discard_upload,
         enqueue_account_uploads_for_deletion, finish_deleting_upload_by_url,
@@ -387,6 +389,8 @@ pub(crate) struct AccountDataExport {
     comment_likes: Vec<ExportCommentLike>,
     poll_options: Vec<ExportPollOption>,
     poll_votes: Vec<ExportPollVote>,
+    two_factor: Option<two_factor::ExportTwoFactor>,
+    moderation_notices: Vec<enforcement::Notice>,
 }
 
 async fn block_directions(
@@ -647,7 +651,7 @@ async fn verify_and_upgrade_password(
     Ok(upgraded.rows_affected() == 1)
 }
 
-async fn reauthenticate_user(
+pub(crate) async fn reauthenticate_user(
     pool: &MySqlPool,
     user_id: &str,
     password: &str,
@@ -673,8 +677,8 @@ async fn reauthenticate_user(
             tracing::error!(error = %error, "sensitive-action password verification failed");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
-    note_password_check(pool, &user.id, verification.valid).await;
     if !verification.valid {
+        note_credential_check(pool, &user.id, false).await;
         return Err(StatusCode::UNAUTHORIZED);
     }
 
@@ -848,9 +852,11 @@ async fn budgeted_email_token(
     Ok(token)
 }
 
-/// Counts a password check against the account's failure budget. Callers first
-/// ask `credential_attempt_allowed`, so a locked account costs no hashing.
-async fn note_password_check(pool: &MySqlPool, user_id: &str, valid: bool) {
+/// Counts a credential check against the account's failure budget. Callers
+/// first ask `credential_attempt_allowed`, so a locked account costs no hashing.
+/// Report success only after every factor passed: a correct password alone must
+/// not reset the budget that also bounds guesses of the second factor.
+pub(crate) async fn note_credential_check(pool: &MySqlPool, user_id: &str, valid: bool) {
     if valid {
         clear_credential_failures(user_id);
     } else if record_credential_failure(user_id) {
@@ -887,10 +893,24 @@ pub async fn login(
 
     credential_attempt_allowed(&user.id)?;
     let is_valid = verify_and_upgrade_password(&pool, &user, &payload.password).await?;
-    note_password_check(&pool, &user.id, is_valid).await;
     if !is_valid {
+        note_credential_check(&pool, &user.id, false).await;
         return Err(StatusCode::UNAUTHORIZED);
     }
+    if two_factor::is_enabled(&pool, &user.id).await? {
+        let Some(code) = payload.code.as_deref().filter(|code| !code.is_empty()) else {
+            // No session yet; the client repeats the request with a code.
+            return Ok((
+                HeaderMap::new(),
+                Json(json!({ "two_factor_required": true })),
+            ));
+        };
+        if code.len() > 32 || !two_factor::consume_code(&pool, &user.id, code).await? {
+            note_credential_check(&pool, &user.id, false).await;
+            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+        }
+    }
+    note_credential_check(&pool, &user.id, true).await;
 
     let token = issue_session(&pool, &user.id)
         .await
@@ -927,10 +947,22 @@ pub async fn me(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::NOT_FOUND)?;
 
+    let display_name: Option<String> =
+        query_scalar("SELECT display_name FROM profile_details WHERE user_id = ?")
+            .bind(&user.id)
+            .fetch_optional(&pool)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .flatten();
+
     Ok(Json(json!({
+        "suspended_until": enforcement::suspended_until(&pool, &user.id).await?,
+        "unseen_notices": enforcement::unseen_notices(&pool, &user.id).await?,
         "id": user.id,
         "username": user.username,
+        "display_name": display_name,
         "email": user.email,
+        "email_verified": user.email_verified == Some(1),
         "bio": user.bio,
         "avatar_url": user.avatar_url,
         "is_private": user.is_private,
@@ -2380,6 +2412,10 @@ pub async fn export_account_data(
     .fetch_all(&mut *transaction)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let two_factor =
+        two_factor::export_state(&mut transaction, &authenticated_session.user_id).await?;
+    let moderation_notices =
+        enforcement::notices_of(&mut *transaction, &authenticated_session.user_id).await?;
     let settings = query_as::<_, ExportSettings>(
         "SELECT COALESCE(setting.message_policy, 'everyone') AS message_policy,
                 COALESCE(setting.search_indexing, FALSE) AS search_indexing
@@ -2452,6 +2488,8 @@ pub async fn export_account_data(
             comment_likes,
             poll_options,
             poll_votes,
+            two_factor,
+            moderation_notices,
         }),
     ))
 }
@@ -2816,8 +2854,8 @@ pub async fn change_password(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .valid;
 
-    note_password_check(&pool, &user.id, is_valid).await;
     if !is_valid {
+        note_credential_check(&pool, &user.id, false).await;
         return Err(StatusCode::UNAUTHORIZED);
     }
     if !password_is_strong(&payload.new_password, &user.username, &user.email) {
@@ -2905,9 +2943,9 @@ pub async fn change_email(
     // Verify password
     credential_attempt_allowed(&user.id)?;
     let is_valid = verify_and_upgrade_password(&pool, &user, &payload.password).await?;
-    note_password_check(&pool, &user.id, is_valid).await;
 
     if !is_valid {
+        note_credential_check(&pool, &user.id, false).await;
         return Err(StatusCode::UNAUTHORIZED);
     }
 
@@ -3711,6 +3749,8 @@ mod tests {
             comment_likes: vec![],
             poll_options: vec![],
             poll_votes: vec![],
+            two_factor: None,
+            moderation_notices: vec![],
         };
 
         let serialized = serde_json::to_string(&export).unwrap();

@@ -2,6 +2,7 @@ mod auth;
 mod comments;
 mod database;
 mod email;
+mod enforcement;
 mod events;
 mod feed;
 mod handlers;
@@ -25,6 +26,7 @@ mod security;
 mod security_events;
 mod text;
 mod tokens;
+mod two_factor;
 mod upload_lifecycle;
 mod uploads;
 mod validation;
@@ -89,6 +91,7 @@ async fn main() {
 
     auth::validate_configuration().expect("Invalid authentication configuration");
     email::validate_configuration().expect("Invalid email configuration");
+    two_factor::validate_configuration().expect("Invalid two-factor configuration");
 
     let server_host: IpAddr = std::env::var("SERVER_HOST")
         .unwrap_or_else(|_| "127.0.0.1".to_string())

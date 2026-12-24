@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 """HTTP checks for member-facing features, on a disposable database and API."""
+import base64
+import hashlib
+import hmac
+import struct
 import sys
 import threading
 import time
@@ -391,6 +395,164 @@ def check_explore(stack):
     assert private["can_view_content"] is False and secret["id"] not in str(private)
 
 
+def totp(secret, step):
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8))
+    digest = hmac.new(key, struct.pack(">Q", step), hashlib.sha1).digest()
+    offset = digest[19] & 15
+    return f"{(struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1_000_000:06}"
+
+
+def check_two_factor(stack):
+    ana, other = stack.member("tf_ana"), stack.member("tf_other")
+    guest = stack.anonymous()
+    guest.get("/auth/two-factor", 401)
+    assert ana.get("/auth/two-factor") == {"available": True, "enabled": False, "recovery_codes_left": 0}
+    ana.post("/auth/two-factor/setup", {"password": "greșită"}, 401)
+    ana.post("/auth/two-factor/enable", {"code": "123456"}, 409)
+    ana.post("/auth/two-factor/setup", {"password": PASSWORD})
+    setup = ana.post("/auth/two-factor/setup", {"password": PASSWORD})
+    secret = setup["secret"]
+    assert setup["uri"].startswith("otpauth://totp/Media:tf_ana?secret=" + secret) and setup["qr"]["path"].startswith("M")
+    stored = stack.sql(f"SELECT HEX(secret_ciphertext) FROM two_factor_credentials WHERE user_id='{ana.id}'")
+    assert base64.b32decode(secret).hex().upper() not in stored
+
+    login = lambda code=None, expected=200, client=None: (client or stack.anonymous()).post(
+        "/auth/login", {"email": "tf_ana@example.invalid", "password": PASSWORD, **({"code": code} if code else {})}, expected)
+    # An unconfirmed enrolment changes nothing at sign-in.
+    second = Client(stack)
+    assert "user" in login(client=second)
+    ana.post("/auth/two-factor/enable", {"code": "000000"}, 422)
+    step = int(time.time()) // 30
+    codes = ana.post("/auth/two-factor/enable", {"code": totp(secret, step - 1)})["recovery_codes"]
+    assert len(set(codes)) == 10
+    ana.get("/auth/me")
+    second.get("/auth/me", 401)
+    ana.post("/auth/two-factor/setup", {"password": PASSWORD}, 409)
+
+    pending = Client(stack)
+    assert login(client=pending) == {"two_factor_required": True} and pending.cookie is None
+    login(totp(secret, step - 1), 422)  # already used while enabling
+    login(totp(secret, step + 40), 422)
+    login(totp(secret, step))
+    login(totp(secret, step), 422)
+    login(codes[0].lower())
+    login(codes[0], 422)
+    assert ana.get("/auth/two-factor")["recovery_codes_left"] == 9
+    # One code cannot be spent twice by parallel requests.
+    results = []
+    def race():
+        client = stack.anonymous()
+        client.post("/auth/login", {"email": "tf_ana@example.invalid", "password": PASSWORD, "code": codes[1]}, (200, 422))
+        results.append(client.status)
+    threads = [threading.Thread(target=race) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(results) == [200, 422, 422, 422], results
+
+    # Ciphertext is bound to the account it was created for.
+    other.post("/auth/two-factor/setup", {"password": PASSWORD})
+    stack.sql(f"UPDATE two_factor_credentials t, (SELECT secret_ciphertext c FROM two_factor_credentials WHERE user_id='{ana.id}') a SET t.secret_ciphertext=a.c WHERE t.user_id='{other.id}'")
+    other.post("/auth/two-factor/enable", {"code": totp(secret, step + 1)}, 500)
+
+    replaced = ana.post("/auth/two-factor/recovery-codes", {"password": PASSWORD, "code": codes[2]})["recovery_codes"]
+    login(codes[3], 422)
+    exported = ana.post("/users/me/export", {"password": PASSWORD})
+    assert exported["two_factor"]["recovery_codes_left"] == 10
+    assert secret not in str(exported) and replaced[0] not in str(exported)
+    # A correct password does not reset the budget for guessing the second factor.
+    stack_failures = 0
+    for _ in range(25):
+        guesser = stack.anonymous()
+        guesser.post("/auth/login", {"email": "tf_ana@example.invalid", "password": PASSWORD, "code": "000000"}, (422, 429))
+        stack_failures += guesser.status == 422
+    assert stack_failures < 20
+    ana.delete("/auth/two-factor", {"password": PASSWORD, "code": replaced[0]}, 429)
+
+
+def check_two_factor_disable(stack):
+    ana = stack.member("td_ana")
+    secret = ana.post("/auth/two-factor/setup", {"password": PASSWORD})["secret"]
+    step = int(time.time()) // 30
+    codes = ana.post("/auth/two-factor/enable", {"code": totp(secret, step)})["recovery_codes"]
+    ana.delete("/auth/two-factor", {"password": "greșită", "code": codes[0]}, 401)
+    ana.delete("/auth/two-factor", {"password": PASSWORD, "code": "000000"}, 422)
+    ana.delete("/auth/two-factor", {"password": PASSWORD, "code": codes[0]})
+    assert ana.get("/auth/two-factor")["enabled"] is False
+    assert "user" in stack.anonymous().post("/auth/login", {"email": "td_ana@example.invalid", "password": PASSWORD})
+    assert stack.sql(f"SELECT COUNT(*) FROM two_factor_recovery_codes WHERE user_id='{ana.id}'") == "0"
+
+
+def check_enforcement(stack):
+    mod, second, admin, bad, good = (stack.member(f"en_{name}") for name in ("mod", "second", "admin", "bad", "good"))
+    for member, role in ((mod, "moderator"), (second, "moderator"), (admin, "admin")):
+        stack.sql(f"UPDATE users SET role='{role}' WHERE id='{member.id}'")
+    post = bad.post("/posts", {"content": "conținut abuziv"})
+    fine = good.post("/posts", {"content": "normal"})
+    comment = bad.post(f"/posts/{fine['id']}/comments", {"content": "insultă"})
+    good.post(f"/posts/{fine['id']}/comments", {"content": "răspuns", "parent_id": comment["id"]})
+
+    def report(kind, target, reporter=good):
+        reporter.post("/reports", {"target_type": kind, "target_id": target, "reason": "harassment", "details": None}, (200, 201))
+        return stack.sql(f"SELECT id FROM content_reports WHERE target_key='{kind}:{target}' AND status='open'").splitlines()[0]
+
+    def decide(moderator, identifier, expected=200, claim=True, **changes):
+        if claim:
+            moderator.put(f"/moderation/reports/{identifier}/claim", {"password": PASSWORD})
+        return moderator.put(f"/moderation/reports/{identifier}/decision",
+                              {"password": PASSWORD, "decision": "resolved", "note": "intern", **changes}, expected)
+
+    first = report("comment", comment["id"])
+    for enforcement in ({"remove_content": True}, {"suspend_days": 0, "message": "x"}, {"suspend_days": 400, "message": "x"}):
+        mod.put(f"/moderation/reports/{first}/claim", {"password": PASSWORD})
+        decide(mod, first, 400, claim=False, enforcement=enforcement)
+    decide(mod, first, 400, claim=False, decision="dismissed", enforcement={"message": "x"})
+    decide(mod, first, claim=False, enforcement={"remove_content": True, "message": "Fără insulte"})
+    assert good.get(f"/posts/{fine['id']}")["comments_count"] == 0
+    assert bad.get("/auth/me")["unseen_notices"] == 1 and bad.get("/auth/me")["suspended_until"] is None
+    notice = bad.get("/users/me/notices")[0]
+    assert notice["content_removed"] is True and notice["message"] == "Fără insulte" and "intern" not in str(notice)
+    assert "moderator" not in str(notice) and bad.get("/auth/me")["unseen_notices"] == 0
+
+    decide(mod, report("post", post["id"]), enforcement={"remove_content": True, "suspend_days": 7, "message": "Pauză"})
+    good.get(f"/posts/{post['id']}", 404)
+    assert bad.get("/auth/me")["suspended_until"]
+    for call in (lambda: bad.post("/posts", {"content": "x"}, 403), lambda: bad.post(f"/posts/{fine['id']}/like", {}, 403),
+                 lambda: bad.post("/messages", {"receiver_id": good.id, "content": "x"}, 403),
+                 lambda: bad.put(f"/users/{good.id}/follow", expected=403), lambda: bad.put("/users/me/profile", {"bio": "x"}, 403)):
+        call()
+    bad.put(f"/users/{good.id}/mute")
+    bad.get("/posts")
+    assert len(bad.post("/users/me/export", {"password": PASSWORD})["moderation_notices"]) == 2
+    good.post(f"/posts/{fine['id']}/like")
+
+    # Appeals: once, by the affected person, decided by someone else or an admin.
+    notice = next(item for item in bad.get("/users/me/notices") if item["suspended_until"])
+    good.post(f"/users/me/notices/{notice['id']}/appeal", {"text": "x"}, 404)
+    bad.post(f"/users/me/notices/{notice['id']}/appeal", {"text": " "}, 400)
+    bad.post(f"/users/me/notices/{notice['id']}/appeal", {"text": "A fost o neînțelegere"})
+    bad.post(f"/users/me/notices/{notice['id']}/appeal", {"text": "încă una"}, 409)
+    good.get("/moderation/appeals", 403)
+    assert mod.get("/moderation/appeals")[0]["decided_by_me"] is True
+    decision = {"password": PASSWORD, "accept": True, "note": "Acceptată"}
+    mod.put(f"/moderation/appeals/{notice['id']}/decision", decision, 403)
+    second.put(f"/moderation/appeals/{notice['id']}/decision", {**decision, "password": "greșită"}, 401)
+    second.put(f"/moderation/appeals/{notice['id']}/decision", decision)
+    second.put(f"/moderation/appeals/{notice['id']}/decision", decision, 409)
+    bad.post("/posts", {"content": "am revenit"})
+    assert bad.get("/users/me/notices")[0]["appeal_note"] == "Acceptată"
+
+    # Staff can be sanctioned only by an administrator, administrators by nobody.
+    target = report("user", second.id)
+    decide(mod, target, 403, enforcement={"suspend_days": 1, "message": "x"})
+    assert stack.sql(f"SELECT status FROM content_reports WHERE id='{target}'") == "reviewing"
+    decide(admin, target, claim=False, enforcement={"suspend_days": 1, "message": "x"})
+    decide(mod, report("user", admin.id), 403, enforcement={"message": "x"})
+    actions = stack.sql("SELECT GROUP_CONCAT(DISTINCT action ORDER BY action) FROM moderation_audit_events")
+    assert {"content_removed", "user_suspended", "appeal_accepted"} <= set(actions.split(","))
+
+
 def check_lock_order(stack):
     """Concurrent likes, comments, follows and account deletion never deadlock."""
     members = [stack.member(f"lock_{index}") for index in range(6)]
@@ -429,6 +591,7 @@ def check_lock_order(stack):
 
 CHECKS = [
     check_messages, check_events, check_identity, check_threads, check_posts, check_explore, check_lock_order,
+    check_two_factor, check_two_factor_disable, check_enforcement,
 ]
 
 

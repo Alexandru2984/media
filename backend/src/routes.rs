@@ -8,8 +8,9 @@ use axum::{
 use sqlx::MySqlPool;
 
 use crate::{
-    comments, events, feed, handlers, health, media, messages, moderation, notifications, posts,
-    profile_pins, public_pages, safety, saved_collections, security,
+    comments, enforcement, events, feed, handlers, health, media, messages, moderation,
+    notifications, posts, profile_pins, public_pages, safety, saved_collections, security,
+    two_factor,
 };
 
 pub fn create_routes(pool: MySqlPool, expected_origin: HeaderValue) -> Router {
@@ -36,6 +37,26 @@ pub fn create_routes(pool: MySqlPool, expected_origin: HeaderValue) -> Router {
         .route("/auth/verify-email", post(handlers::verify_email))
         .route("/auth/forgot-password", post(handlers::forgot_password))
         .route("/auth/reset-password", post(handlers::reset_password))
+        .route(
+            "/auth/two-factor",
+            get(two_factor::status).delete(two_factor::disable),
+        )
+        .route("/auth/two-factor/setup", post(two_factor::begin_setup))
+        .route("/auth/two-factor/enable", post(two_factor::enable))
+        .route(
+            "/auth/two-factor/recovery-codes",
+            post(two_factor::regenerate_recovery_codes),
+        )
+        .route("/users/me/notices", get(enforcement::list_notices))
+        .route(
+            "/users/me/notices/:id/appeal",
+            post(enforcement::appeal_notice),
+        )
+        .route("/moderation/appeals", get(moderation::list_appeals))
+        .route(
+            "/moderation/appeals/:id/decision",
+            put(moderation::decide_appeal),
+        )
         // User routes
         .route("/users/:id", get(handlers::get_profile))
         .route(
@@ -209,6 +230,10 @@ pub fn create_routes(pool: MySqlPool, expected_origin: HeaderValue) -> Router {
         // Nginx exposes this only as an internal auth subrequest for post media.
         .route("/media/post-access", get(handlers::authorize_post_media))
         .with_state(pool.clone())
+        .layer(middleware::from_fn_with_state(
+            pool.clone(),
+            enforcement::enforce_account_standing,
+        ))
         .layer(middleware::from_fn_with_state(
             expected_origin,
             security::enforce_same_origin,

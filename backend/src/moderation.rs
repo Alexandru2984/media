@@ -6,12 +6,16 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::{query, query_as, MySql, MySqlPool, Transaction};
+use sqlx::{query, query_as, query_scalar, MySql, MySqlPool, Transaction};
 use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::{
-    handlers::get_current_user,
+    enforcement::{self, Decision, Enforcement},
+    handlers::{
+        get_current_user, lock_accounts, note_credential_check, remove_unreferenced_post_upload,
+    },
+    limits::credential_attempt_allowed,
     pagination::{bounded_pagination, MAXIMUM_PAGE_SIZE},
     passwords::verify_password,
     validation::{bounded_text_is_valid, password_is_safe_to_verify},
@@ -82,6 +86,15 @@ pub(crate) struct ReportDecisionRequest {
     password: String,
     decision: String,
     note: String,
+    #[serde(default)]
+    enforcement: Enforcement,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct AppealDecisionRequest {
+    password: String,
+    accept: bool,
+    note: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -140,6 +153,7 @@ async fn require_step_up(
         return Err(StatusCode::BAD_REQUEST);
     }
     let moderator = require_moderator(pool, headers).await?;
+    credential_attempt_allowed(&moderator.id)?;
     let verification = verify_password(password, &moderator.password_hash)
         .await
         .map_err(|error| {
@@ -147,6 +161,7 @@ async fn require_step_up(
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
     if !verification.valid {
+        note_credential_check(pool, &moderator.id, false).await;
         return Err(StatusCode::UNAUTHORIZED);
     }
     Ok(moderator)
@@ -472,14 +487,25 @@ pub async fn decide_report(
         return Err(StatusCode::BAD_REQUEST);
     }
     let note = payload.note.trim();
-    if !bounded_text_is_valid(note, 1, MAXIMUM_RESOLUTION_NOTE_CHARACTERS) {
+    if !bounded_text_is_valid(note, 1, MAXIMUM_RESOLUTION_NOTE_CHARACTERS)
+        || (payload.decision != "resolved" && !payload.enforcement.is_empty())
+    {
         return Err(StatusCode::BAD_REQUEST);
     }
     let moderator = require_step_up(&pool, &headers, &payload.password).await?;
+    let member_id: Option<String> =
+        query_scalar("SELECT target_actor_reference FROM content_reports WHERE id = ?")
+            .bind(&report_id)
+            .fetch_optional(&pool)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let member_id = member_id.ok_or(StatusCode::NOT_FOUND)?;
     let mut transaction = pool
         .begin()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    // Same order as social writes: accounts by id, then the content.
+    lock_accounts(&mut transaction, &[moderator.id.clone(), member_id.clone()]).await?;
     lock_moderator(&mut transaction, &moderator).await?;
     let report = lock_report(&mut transaction, &report_id).await?;
     ensure_no_self_moderation(&moderator, &report)?;
@@ -522,12 +548,108 @@ pub async fn decide_report(
         now,
     )
     .await?;
+    let applied = if payload.enforcement.is_empty() {
+        None
+    } else {
+        let decision = Decision {
+            report_id: &report_id,
+            moderator_id: &moderator.id,
+            moderator_role: &moderator.role,
+            member_id: &member_id,
+        };
+        let applied = enforcement::apply(&mut transaction, &decision, &payload.enforcement).await?;
+        record_audit_event(
+            &mut transaction,
+            &report_id,
+            &moderator.id,
+            applied.audit_action,
+            "reviewing",
+            &payload.decision,
+            now,
+        )
+        .await?;
+        Some(applied)
+    };
     transaction
         .commit()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     tracing::info!(moderator_id = %moderator.id, report_id = %report_id, action, "moderation transition committed");
+    if let Some(applied) = applied {
+        remove_unreferenced_post_upload(&pool, applied.removed_image.as_deref(), &member_id).await;
+        enforcement::notify_member(&member_id);
+        tracing::info!(moderator_id = %moderator.id, report_id = %report_id, action = applied.audit_action, "moderation enforcement committed");
+    }
     Ok(Json(json!({ "decided": true, "status": payload.decision })))
+}
+
+pub async fn list_appeals(
+    State(pool): State<MySqlPool>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<enforcement::Appeal>>, StatusCode> {
+    let moderator = require_moderator(&pool, &headers).await?;
+    let (limit, offset) = bounded_pagination(&params, 20, MAXIMUM_PAGE_SIZE, MAXIMUM_QUEUE_OFFSET)?;
+    enforcement::pending_appeals(&pool, &moderator.id, limit, offset)
+        .await
+        .map(Json)
+}
+
+pub async fn decide_appeal(
+    State(pool): State<MySqlPool>,
+    Path(notice_id): Path<String>,
+    headers: HeaderMap,
+    Json(payload): Json<AppealDecisionRequest>,
+) -> Result<Json<Value>, StatusCode> {
+    let note = payload.note.trim();
+    if Uuid::parse_str(&notice_id).is_err()
+        || !bounded_text_is_valid(note, 1, MAXIMUM_RESOLUTION_NOTE_CHARACTERS)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let moderator = require_step_up(&pool, &headers, &payload.password).await?;
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    lock_moderator(&mut transaction, &moderator).await?;
+    let (report_reference, member_id) = enforcement::decide_appeal(
+        &mut transaction,
+        &notice_id,
+        &moderator.id,
+        &moderator.role,
+        payload.accept,
+        note,
+    )
+    .await?;
+    query(
+        "INSERT INTO moderation_audit_events
+            (id, report_id, report_reference, moderator_id, action,
+             previous_status, new_status, created_at)
+         VALUES (?, (SELECT id FROM content_reports WHERE id = ?), ?, ?, ?, 'resolved', 'resolved', ?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&report_reference)
+    .bind(&report_reference)
+    .bind(&moderator.id)
+    .bind(if payload.accept {
+        "appeal_accepted"
+    } else {
+        "appeal_rejected"
+    })
+    .bind(Utc::now())
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| {
+        tracing::error!(error = %error, "failed to audit appeal decision");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    enforcement::notify_member(&member_id);
+    Ok(Json(json!({ "decided": true })))
 }
 
 #[cfg(test)]

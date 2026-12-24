@@ -28,6 +28,8 @@ pub struct CreateUser {
 pub struct LoginUser {
     pub email: String,
     pub password: String,
+    /// Second factor, sent after the server asks for it.
+    pub code: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
