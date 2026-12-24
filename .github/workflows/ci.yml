@@ -1,0 +1,190 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: 1.97.1
+  NODE_VERSION: 24
+  # Same versions as production.
+  MARIADB_IMAGE: mariadb:11.8.6
+  NGINX_IMAGE: nginx:1.28.3
+  PLAYWRIGHT_VERSION: 1.66.1
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt && rustup default "$RUST_VERSION"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            backend/target
+          key: cargo-${{ env.RUST_VERSION }}-${{ hashFiles('backend/Cargo.lock') }}
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --bins
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binaries
+          path: |
+            backend/target/debug/social-media-backend
+            backend/target/debug/migrate
+          if-no-files-found: error
+          retention-days: 1
+
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      # Unit tests, bundle, static public pages, then size and SEO checks.
+      - run: npm run build
+      - name: Validate the Nginx site
+        working-directory: .
+        run: docker run --rm --volume "$PWD:/repo:ro" "$NGINX_IMAGE" /repo/deploy/nginx/check-config.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: frontend/dist
+          if-no-files-found: error
+          retention-days: 1
+
+  api:
+    needs: [backend, frontend]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      MEDIA_TEST_BINARY_DIR: ${{ github.workspace }}/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries
+          path: bin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: frontend/dist
+      - run: chmod +x bin/* && .github/start-mariadb.sh
+      - run: python3 backend/tests/media_access.py
+      - run: python3 backend/tests/social_features.py
+
+  browser:
+    needs: [backend, frontend]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      MEDIA_TEST_BINARY_DIR: ${{ github.workspace }}/bin
+      MEDIA_PLAYWRIGHT_MODULE: ${{ github.workspace }}/browser/node_modules/playwright
+      MEDIA_PREVIEW_URL: http://127.0.0.1:4173
+      MEDIA_FAILURE_SHOTS: ${{ github.workspace }}/failures
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binaries
+          path: bin
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: frontend/dist
+      - name: Install the browser
+        run: |
+          npm ci --prefix frontend
+          mkdir -p browser failures
+          npm install --prefix browser --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
+          browser/node_modules/.bin/playwright install --with-deps chromium
+      - run: chmod +x bin/* && .github/start-mariadb.sh
+      - name: Start the demo stack
+        run: |
+          python3 -u backend/tests/stack.py --serve 8099 --origin "$MEDIA_PREVIEW_URL" --seed > stack.log 2>&1 &
+          (cd frontend && exec npx vite preview) > preview.log 2>&1 &
+          timeout 90 bash -c 'until grep -q "^ready" stack.log && curl -fs -o /dev/null "$MEDIA_PREVIEW_URL"; do sleep 1; done' || { cat stack.log preview.log; exit 1; }
+      - name: Member journeys against the real API
+        working-directory: frontend
+        run: node scripts/check-journeys.cjs
+      - name: Interface states with synthetic responses
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+        run: |
+          status=0
+          for check in content-warnings notifications profile-details profile-pins saved-collections; do
+            node "scripts/check-$check.cjs" || status=1
+          done
+          exit $status
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: browser-failures
+          path: |
+            failures
+            stack.log
+            preview.log
+          retention-days: 7
+
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - run: npm audit --prefix frontend --audit-level=low
+        if: ${{ !cancelled() }}
+      - name: Audit Rust dependencies
+        if: ${{ !cancelled() }}
+        env:
+          VERSION: 0.23.0
+          SHA256: b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59
+        run: |
+          name="cargo-audit-x86_64-unknown-linux-gnu-v$VERSION"
+          curl -fsSL -o audit.tgz "https://github.com/rustsec/rustsec/releases/download/cargo-audit%2Fv$VERSION/$name.tgz"
+          echo "$SHA256  audit.tgz" | sha256sum --check
+          tar -xzf audit.tgz
+          "$name/cargo-audit" audit --file backend/Cargo.lock
