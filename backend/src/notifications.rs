@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::{
+    events::{publish, Signal},
     handlers::get_current_user,
     pagination::{bounded_pagination, MAXIMUM_PAGE_SIZE},
 };
@@ -492,6 +493,7 @@ async fn set_notification_read(
     if updated.rows_affected() != 1 {
         return Err(StatusCode::NOT_FOUND);
     }
+    publish(&user_id, Signal::Notifications);
     Ok(Json(json!({ "read": read })))
 }
 
@@ -510,6 +512,7 @@ pub async fn mark_all_notifications_read(
         tracing::error!(error = %error, "failed to mark all notifications read");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
+    publish(&user_id, Signal::Notifications);
     Ok(Json(json!({ "updated": updated.rows_affected() })))
 }
 

@@ -1,9 +1,11 @@
 mod auth;
 mod database;
 mod email;
+mod events;
 mod handlers;
 mod health;
 mod media;
+mod messages;
 mod models;
 mod moderation;
 mod notifications;
@@ -64,6 +66,7 @@ async fn shutdown_signal() {
         () = terminate => {}
     }
     tracing::info!("shutdown signal received; draining active requests");
+    events::close_all();
 }
 
 #[tokio::main]

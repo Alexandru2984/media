@@ -21,7 +21,7 @@ import uuid
 
 
 def main():
-    binary = Path(__file__).resolve().parents[1] / "target/release/social-media-backend"
+    binary = Path(os.environ.get("MEDIA_TEST_BINARY_DIR", Path(__file__).resolve().parents[1] / "target/release")) / "social-media-backend"
     if not binary.is_file():
         raise SystemExit("Build the release backend first")
     suffix = secrets.token_hex(6)
@@ -379,9 +379,9 @@ def main():
                 _, public_cookie = identity_request("/api/auth/login", {"email": "public@example.invalid", "password": "Export fixture password 2026!"})
                 tokens["public"] = public_cookie.split("=", 1)[1]
                 exported = alt_request("POST", "/api/users/me/export", {"password": "Export fixture password 2026!"})
-                assert exported["format_version"] == 12
+                assert exported["format_version"] == 13
                 assert any(item["id"] == created["id"] and item["image_alt"] == description for item in exported["posts"])
-                print(f"image_alt_checks={alt_checks}; passed; validation, upload, feeds, search, saved, privacy, escaping, replacement and export v12")
+                print(f"image_alt_checks={alt_checks}; passed; validation, upload, feeds, search, saved, privacy, escaping, replacement and export v13")
                 from content_warnings import check_content_warnings
                 check_content_warnings(base, ids, tokens, sql, database, environment, root, log)
                 from notification_inbox import check_notification_inbox

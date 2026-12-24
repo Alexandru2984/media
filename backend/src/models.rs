@@ -178,6 +178,7 @@ pub struct ProfileDetail {
     pub is_muted: bool,
     pub is_private: bool,
     pub can_view_content: bool,
+    pub can_message: bool,
     pub pending_follow_requests_count: i64,
     pub created_at: DateTime<Utc>,
 }

@@ -21,9 +21,15 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 rand = "0.8"
 lettre = "0.11.24"
 dotenvy = "0.15"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 url = "2.5.9"
 sha2 = "0.10"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+
+# Password hashing and image work are unusably slow without optimization; this
+# keeps `cargo test` and the disposable HTTP suites fast on debug builds.
+[profile.dev.package."*"]
+opt-level = 2

@@ -16,6 +16,8 @@ use crate::{
         revoke_current_session, session_cookie, session_idle_cutoff,
     },
     email::EmailService,
+    events::{publish, Signal},
+    messages::CAN_MESSAGE,
     models::*,
     notifications::{delete_notification_event, upsert_notification, NotificationKind},
     pagination::{bounded_pagination, MAXIMUM_PAGE_SIZE, MAXIMUM_STANDARD_OFFSET},
@@ -37,8 +39,7 @@ use crate::{
         bounded_text_is_valid, email_change_address_is_valid, email_is_valid, image_alt_is_valid,
         one_time_token_is_valid, password_is_safe_to_verify, password_is_valid,
         search_query_is_valid, stored_image_path_belongs_to_user, username_is_valid,
-        MAXIMUM_BIO_CHARACTERS, MAXIMUM_COMMENT_CHARACTERS, MAXIMUM_MESSAGE_CHARACTERS,
-        MAXIMUM_POST_CHARACTERS,
+        MAXIMUM_BIO_CHARACTERS, MAXIMUM_COMMENT_CHARACTERS, MAXIMUM_POST_CHARACTERS,
     },
 };
 
@@ -266,6 +267,12 @@ struct ExportNotificationPreferences {
 }
 
 #[derive(Serialize, sqlx::FromRow)]
+struct ExportSettings {
+    message_policy: String,
+    search_indexing: bool,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
 struct ExportReport {
     id: String,
     target_type: String,
@@ -373,6 +380,7 @@ pub(crate) struct AccountDataExport {
     outgoing_follow_requests: Vec<ExportRelationship>,
     notifications: Vec<ExportNotification>,
     notification_preferences: ExportNotificationPreferences,
+    settings: ExportSettings,
 }
 
 fn post_feed_row_to_response(row: PostFeedRow) -> PostWithUser {
@@ -427,7 +435,7 @@ async fn block_directions(
     })
 }
 
-async fn blocked_pair_exists(
+pub(crate) async fn blocked_pair_exists(
     pool: &MySqlPool,
     first_user_id: &str,
     second_user_id: &str,
@@ -994,7 +1002,7 @@ pub(crate) async fn visible_profile(
         }
     }
 
-    query_as::<_, ProfileDetail>(
+    query_as::<_, ProfileDetail>(sqlx::AssertSqlSafe(format!(
         "SELECT u.id, u.username, u.bio, u.avatar_url,
                 details.display_name, details.pronouns, details.location, details.website_url,
                 (SELECT COUNT(*) FROM posts WHERE user_id = u.id) AS posts_count,
@@ -1032,6 +1040,16 @@ pub(crate) async fn visible_profile(
                     ),
                     FALSE
                 ) AS can_view_content,
+                COALESCE(
+                    u.id <> ?
+                    AND NOT EXISTS(
+                        SELECT 1 FROM user_blocks message_block
+                        WHERE (message_block.blocker_id = ? AND message_block.blocked_id = u.id)
+                           OR (message_block.blocker_id = u.id AND message_block.blocked_id = ?)
+                    )
+                    AND {CAN_MESSAGE},
+                    FALSE
+                ) AS can_message,
                 CASE WHEN u.id = ? THEN (
                     SELECT COUNT(*) FROM follow_requests incoming_request
                     WHERE incoming_request.target_id = u.id
@@ -1039,8 +1057,13 @@ pub(crate) async fn visible_profile(
                 u.created_at
          FROM users u
          LEFT JOIN profile_details details ON details.user_id = u.id
-         WHERE u.id = ?",
-    )
+         WHERE u.id = ?"
+    )))
+    .bind(current_user_id.as_deref())
+    .bind(current_user_id.as_deref())
+    .bind(current_user_id.as_deref())
+    .bind(current_user_id.as_deref())
+    .bind(current_user_id.as_deref())
     .bind(current_user_id.as_deref())
     .bind(current_user_id.as_deref())
     .bind(current_user_id.as_deref())
@@ -1266,6 +1289,7 @@ pub async fn follow_user(
         .commit()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    publish(&target_user_id, Signal::Notifications);
     Ok(Json(json!({
         "following": !target_is_private,
         "request_pending": target_is_private,
@@ -1569,6 +1593,7 @@ pub async fn accept_follow_request(
         .commit()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    publish(&requester_id, Signal::Notifications);
     Ok(Json(
         json!({ "accepted": true, "requester_id": requester_id }),
     ))
@@ -2187,6 +2212,18 @@ pub async fn export_account_data(
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+    let settings = query_as::<_, ExportSettings>(
+        "SELECT COALESCE(setting.message_policy, 'everyone') AS message_policy,
+                COALESCE(setting.search_indexing, FALSE) AS search_indexing
+         FROM users account_user
+         LEFT JOIN user_settings setting ON setting.user_id = account_user.id
+         WHERE account_user.id = ?",
+    )
+    .bind(&authenticated_session.user_id)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
     let exported_at = Utc::now();
     transaction.commit().await.map_err(|error| {
         tracing::error!(error = %error, "failed to commit account export snapshot");
@@ -2215,7 +2252,7 @@ pub async fn export_account_data(
         response_headers,
         Json(AccountDataExport {
             format: "media-account-data",
-            format_version: 12,
+            format_version: 13,
             exported_at,
             profile,
             counts,
@@ -2243,6 +2280,7 @@ pub async fn export_account_data(
             outgoing_follow_requests,
             notifications,
             notification_preferences,
+            settings,
         }),
     ))
 }
@@ -2795,6 +2833,10 @@ pub async fn like_post(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+    if liked {
+        publish(&post_author_id, Signal::Notifications);
+    }
+
     Ok(Json(json!({
         "liked": liked,
         "likes_count": likes_count
@@ -3071,6 +3113,8 @@ pub async fn create_comment(
         .commit()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    publish(&post_author_id, Signal::Notifications);
 
     Ok(Json(comment))
 }
@@ -3981,127 +4025,6 @@ pub async fn delete_comment(
     Ok(Json(json!({"success": true})))
 }
 
-// Send Message
-pub async fn send_message(
-    State(pool): State<MySqlPool>,
-    headers: HeaderMap,
-    Json(payload): Json<CreateMessage>,
-) -> Result<Json<Message>, StatusCode> {
-    let sender_id = get_current_user(&pool, &headers).await?;
-    let content = payload.content.trim();
-    if !bounded_text_is_valid(content, 1, MAXIMUM_MESSAGE_CHARACTERS)
-        || Uuid::parse_str(&payload.receiver_id).is_err()
-        || payload.receiver_id == sender_id
-    {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-
-    let mut transaction = pool
-        .begin()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let locked_users =
-        query_scalar::<_, String>("SELECT id FROM users WHERE id IN (?, ?) ORDER BY id FOR UPDATE")
-            .bind(&sender_id)
-            .bind(&payload.receiver_id)
-            .fetch_all(&mut *transaction)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if locked_users.len() != 2 {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    let is_blocked: bool = query_scalar(
-        "SELECT EXISTS(
-            SELECT 1 FROM user_blocks
-            WHERE (blocker_id = ? AND blocked_id = ?)
-               OR (blocker_id = ? AND blocked_id = ?)
-        )",
-    )
-    .bind(&sender_id)
-    .bind(&payload.receiver_id)
-    .bind(&payload.receiver_id)
-    .bind(&sender_id)
-    .fetch_one(&mut *transaction)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if is_blocked {
-        return Err(StatusCode::FORBIDDEN);
-    }
-
-    let message_id = Uuid::new_v4().to_string();
-    let now = Utc::now();
-
-    query(
-        "INSERT INTO messages (id, sender_id, receiver_id, content, created_at)
-         VALUES (?, ?, ?, ?, ?)",
-    )
-    .bind(&message_id)
-    .bind(&sender_id)
-    .bind(&payload.receiver_id)
-    .bind(content)
-    .bind(now)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let message = query_as::<_, Message>("SELECT * FROM messages WHERE id = ?")
-        .bind(&message_id)
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    transaction
-        .commit()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(Json(message))
-}
-
-// Get Messages (conversations)
-pub async fn get_messages(
-    State(pool): State<MySqlPool>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<MessageWithUser>>, StatusCode> {
-    let user_id = get_current_user(&pool, &headers).await?;
-    let other_user_id = params.get("user_id").ok_or(StatusCode::BAD_REQUEST)?;
-
-    if Uuid::parse_str(other_user_id).is_err() || other_user_id == &user_id {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    if blocked_pair_exists(&pool, &user_id, other_user_id).await? {
-        return Err(StatusCode::FORBIDDEN);
-    }
-
-    let messages = query_as::<_, MessageWithUser>(
-        "SELECT m.id, m.sender_id, m.receiver_id, m.content, m.`read`, m.created_at,
-                sender.username AS sender_username, sender.avatar_url AS sender_avatar
-         FROM messages m
-         INNER JOIN users sender ON sender.id = m.sender_id
-         WHERE (m.sender_id = ? AND m.receiver_id = ?)
-            OR (m.sender_id = ? AND m.receiver_id = ?)
-         ORDER BY m.created_at ASC",
-    )
-    .bind(&user_id)
-    .bind(other_user_id)
-    .bind(other_user_id)
-    .bind(&user_id)
-    .fetch_all(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    // Mark messages as read
-    query("UPDATE messages SET read = 1 WHERE receiver_id = ? AND sender_id = ?")
-        .bind(&user_id)
-        .bind(other_user_id)
-        .execute(&pool)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(Json(messages))
-}
-
 // Get User Posts
 pub async fn get_user_posts(
     State(pool): State<MySqlPool>,
@@ -4585,7 +4508,7 @@ mod tests {
     use super::{
         account_deletion_confirmation_is_valid, normalized_content_warning,
         post_media_path_is_valid, AccountDataExport, ExportCounts, ExportNotificationPreferences,
-        ExportProfile,
+        ExportProfile, ExportSettings,
     };
     use chrono::Utc;
 
@@ -4633,7 +4556,7 @@ mod tests {
         let now = Utc::now();
         let export = AccountDataExport {
             format: "media-account-data",
-            format_version: 12,
+            format_version: 13,
             exported_at: now,
             profile: ExportProfile {
                 id: "user-id".to_owned(),
@@ -4709,6 +4632,10 @@ mod tests {
                 post_likes: true,
                 post_comments: true,
                 updated_at: None,
+            },
+            settings: ExportSettings {
+                message_policy: "everyone".to_owned(),
+                search_indexing: false,
             },
         };
 

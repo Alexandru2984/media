@@ -8,8 +8,8 @@ use axum::{
 use sqlx::MySqlPool;
 
 use crate::{
-    handlers, health, media, moderation, notifications, profile_pins, public_pages, safety,
-    saved_collections, security,
+    events, handlers, health, media, messages, moderation, notifications, profile_pins,
+    public_pages, safety, saved_collections, security,
 };
 
 pub fn create_routes(pool: MySqlPool, expected_origin: HeaderValue) -> Router {
@@ -175,8 +175,19 @@ pub fn create_routes(pool: MySqlPool, expected_origin: HeaderValue) -> Router {
         .route("/comments/:id", put(handlers::update_comment))
         .route("/comments/:id", delete(handlers::delete_comment))
         // Message routes
-        .route("/messages", post(handlers::send_message))
-        .route("/messages", get(handlers::get_messages))
+        .route(
+            "/messages",
+            get(messages::get_messages).post(messages::send_message),
+        )
+        .route("/messages/unread-count", get(messages::unread_count))
+        .route("/messages/:id", delete(messages::delete_message))
+        .route("/conversations", get(messages::list_conversations))
+        .route(
+            "/users/me/message-policy",
+            get(messages::get_policy).put(messages::update_policy),
+        )
+        // Content-free live hints; clients re-read authorized endpoints.
+        .route("/events", get(events::stream))
         // Discovery routes
         .route("/search", get(handlers::search))
         // Nginx exposes this only as an internal auth subrequest for post media.

@@ -1792,6 +1792,7 @@ dependencies = [
  "bcrypt",
  "chrono",
  "dotenvy",
+ "futures-util",
  "image",
  "lettre",
  "rand 0.8.8",

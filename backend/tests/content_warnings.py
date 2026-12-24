@@ -80,7 +80,7 @@ def check_content_warnings(base, ids, tokens, sql, database, environment, root, 
         assert "Sensitive body metadata marker" in body
     checks += 1
     exported = request("POST", "/api/users/me/export", {"password": "Export fixture password 2026!"})
-    assert exported["format_version"] == 12
+    assert exported["format_version"] == 13
     assert next(row for row in exported["posts"] if row["id"] == post_id)["content_warning"] == label
     invalid = subprocess.run(["mariadb", database], input=f"UPDATE posts SET content_warning='' WHERE id='{post_id}'", text=True, capture_output=True)
     assert invalid.returncode != 0, "blank warning escaped database check"

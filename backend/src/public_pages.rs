@@ -650,6 +650,7 @@ mod tests {
             is_muted: false,
             is_private,
             can_view_content: !is_private,
+            can_message: false,
             pending_follow_requests_count: 0,
             created_at: Utc.with_ymd_and_hms(2026, 10, 1, 8, 0, 0).unwrap(),
         }
