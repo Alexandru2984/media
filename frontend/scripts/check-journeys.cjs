@@ -204,6 +204,27 @@ async function main() {
       await vlad.locator('.bubble').filter({ hasText: `Încă unul ${stamp}` }).waitFor({ state: 'detached' });
     },
 
+    async counters() {
+      const page = await member('vlad.munte');
+      const reads = [];
+      page.on('request', (request) => {
+        const { pathname } = new URL(request.url());
+        if (pathname.endsWith('/unread-count')) reads.push(pathname);
+      });
+      const expected = ['/api/messages/unread-count', '/api/notifications/unread-count'];
+      const settle = async () => {
+        await page.waitForRequest((request) => request.url().endsWith('/notifications/unread-count'));
+        await page.waitForTimeout(3500);
+      };
+      await Promise.all([settle(), page.goto(`${base}/explorare`)]);
+      assert.deepEqual(reads.sort(), expected, 'each counter is read once when the stream opens');
+
+      reads.length = 0;
+      await page.route('**/api/events', (route) => route.fulfill({ status: 503, body: '' }));
+      await Promise.all([settle(), page.goto(`${base}/explorare`)]);
+      assert.deepEqual(reads.sort(), expected, 'counters are still read when the stream is refused');
+    },
+
     async profile() {
       const page = await member('radu_sunet');
       await page.goto(`${base}/u/elena_gust`);

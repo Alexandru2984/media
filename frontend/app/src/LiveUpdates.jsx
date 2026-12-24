@@ -6,6 +6,7 @@ import { useAuth } from './AuthContext';
 // say that something changed, and the authorized endpoints are read again.
 const FALLBACK_INTERVAL_MS = 60_000;
 const HIDDEN_GRACE_MS = 30_000;
+const READY_TIMEOUT_MS = 3_000;
 const EMPTY = Object.freeze({ notifications: 0, messages: 0 });
 const [unread, setUnread] = createSignal(EMPTY);
 const listeners = { messages: new Set(), notifications: new Set() };
@@ -27,6 +28,7 @@ export function LiveUpdates() {
   const timers = {};
   let source;
   let hiddenTimer;
+  let readyTimer;
 
   const readers = {
     notifications: () => api.getUnreadNotificationCount(),
@@ -58,16 +60,34 @@ export function LiveUpdates() {
     }, 250);
   };
 
-  const disconnect = () => { source?.close(); source = undefined; };
+  const disconnect = () => {
+    window.clearTimeout(readyTimer);
+    source?.close();
+    source = undefined;
+  };
 
   const connect = () => {
     if (!auth.user()?.id || document.visibilityState === 'hidden' || typeof EventSource === 'undefined') return;
     if (source && source.readyState !== EventSource.CLOSED) return;
     source = new EventSource(`${API_URL}/events`);
     // Also fires after a reconnect, when hints may have been missed.
-    source.addEventListener('ready', () => { receive('messages'); receive('notifications'); });
+    source.addEventListener('ready', () => {
+      window.clearTimeout(readyTimer);
+      receive('messages');
+      receive('notifications');
+    });
     source.addEventListener('messages', () => receive('messages'));
     source.addEventListener('notifications', () => receive('notifications'));
+  };
+
+  // A new stream reads the counters once it is ready, so nothing that changes
+  // while connecting is missed. The timer covers refused or buffered streams.
+  const start = () => {
+    const previous = source;
+    connect();
+    if (!source || source === previous) { refreshAll(); return; }
+    window.clearTimeout(readyTimer);
+    readyTimer = window.setTimeout(refreshAll, READY_TIMEOUT_MS);
   };
 
   createEffect(on(() => [auth.loading(), auth.user()?.id], ([loading, viewer]) => {
@@ -76,8 +96,7 @@ export function LiveUpdates() {
     versions.messages += 1;
     setUnread(EMPTY);
     if (loading || !viewer) return;
-    refreshAll();
-    connect();
+    start();
   }));
 
   onMount(() => {
@@ -87,8 +106,7 @@ export function LiveUpdates() {
       if (document.visibilityState === 'hidden') {
         hiddenTimer = window.setTimeout(disconnect, HIDDEN_GRACE_MS);
       } else {
-        refreshAll();
-        connect();
+        start();
       }
     };
     // Covers browsers, proxies or account limits that refuse the stream.
