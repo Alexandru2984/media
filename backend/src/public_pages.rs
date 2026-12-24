@@ -9,7 +9,8 @@ use sqlx::MySqlPool;
 use uuid::Uuid;
 
 use crate::{
-    handlers::{visible_post, visible_profile},
+    feed::visible_post,
+    handlers::visible_profile,
     models::{PostWithUser, ProfileDetail},
 };
 
@@ -620,11 +621,18 @@ mod tests {
             user: UserProfile {
                 id: "fedcba98-7654-4321-8123-fedcba987654".to_owned(),
                 username: "alice".to_owned(),
+                display_name: None,
                 bio: None,
                 avatar_url: None,
                 posts_count: 1,
                 created_at: Utc.with_ymd_and_hms(2026, 10, 1, 8, 0, 0).unwrap(),
             },
+            edited_at: None,
+            my_reaction: None,
+            reactions: vec![],
+            poll: None,
+            quoted: None,
+            quote_unavailable: false,
             is_liked: false,
             is_saved: false,
             is_pinned: false,

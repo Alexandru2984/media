@@ -35,7 +35,7 @@ pub async fn get_pin(
     };
     // Re-evaluate the post audience and personal hides. A concurrent pin change
     // must not label a formerly pinned post as the current featured post.
-    let post = handlers::visible_post_for_viewer(&pool, viewer.as_deref(), &post_id)
+    let post = crate::feed::visible_post_for_viewer(&pool, viewer.as_deref(), &post_id)
         .await?
         .filter(|post| post.is_pinned && post.user.id == user_id);
     Ok(Json(post))

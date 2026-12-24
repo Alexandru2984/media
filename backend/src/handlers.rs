@@ -19,11 +19,11 @@ use crate::{
     events::{publish, Signal},
     limits::{
         clear_credential_failures, credential_attempt_allowed, email_budget_allows,
-        enforce_creation_budget, record_credential_failure, Creation, EmailToken,
+        record_credential_failure, EmailToken,
     },
     messages::CAN_MESSAGE,
     models::*,
-    notifications::{delete_notification_event, upsert_notification, NotificationKind},
+    notifications::{delete_notification_event, upsert_notification, NotificationKind, Subject},
     pagination::{bounded_pagination, MAXIMUM_PAGE_SIZE, MAXIMUM_STANDARD_OFFSET},
     passwords::{hash_password, spend_password_work, verify_password},
     saved_collections::SavedCollection,
@@ -33,7 +33,7 @@ use crate::{
     },
     tokens::{generate_one_time_token, hash_one_time_token},
     upload_lifecycle::{
-        attach_avatar_upload, claim_post_upload, cleanup_queued_upload_deletions, discard_upload,
+        attach_avatar_upload, cleanup_queued_upload_deletions, discard_upload,
         enqueue_account_uploads_for_deletion, finish_deleting_upload_by_url,
         mark_post_upload_deleting, mark_post_upload_pending, reserve_upload, ManagedUploadKind,
         UploadLifecycleError,
@@ -42,8 +42,7 @@ use crate::{
     validation::{
         bounded_text_is_valid, email_change_address_is_valid, email_is_valid, image_alt_is_valid,
         one_time_token_is_valid, password_is_safe_to_verify, password_is_strong, password_is_valid,
-        search_query_is_valid, stored_image_path_belongs_to_user, username_is_valid,
-        MAXIMUM_BIO_CHARACTERS, MAXIMUM_COMMENT_CHARACTERS, MAXIMUM_POST_CHARACTERS,
+        stored_image_path_belongs_to_user, username_is_valid, MAXIMUM_BIO_CHARACTERS,
     },
 };
 
@@ -75,52 +74,21 @@ fn upload_lifecycle_status(error: UploadLifecycleError) -> StatusCode {
 }
 
 #[derive(sqlx::FromRow)]
-struct PostFeedRow {
-    id: String,
-    content: String,
-    image_url: Option<String>,
-    image_alt: Option<String>,
-    content_warning: Option<String>,
-    likes_count: i64,
-    comments_count: i64,
-    created_at: DateTime<Utc>,
-    user_id: String,
-    username: String,
-    bio: Option<String>,
-    avatar_url: Option<String>,
-    user_posts_count: i64,
-    user_created_at: DateTime<Utc>,
-    is_liked: bool,
-    is_saved: bool,
-    is_pinned: bool,
-}
-
-#[derive(sqlx::FromRow)]
-struct CommentFeedRow {
-    id: String,
-    content: String,
-    created_at: DateTime<Utc>,
-    user_id: String,
-    username: String,
-    avatar_url: Option<String>,
-}
-
-#[derive(sqlx::FromRow)]
 struct BlockDirections {
     current_blocks: bool,
     blocked_by: bool,
 }
 
 #[derive(sqlx::FromRow)]
-struct UserContentAccess {
+pub(crate) struct UserContentAccess {
     is_private: bool,
     viewer_follows: bool,
-    viewer_blocks: bool,
-    blocked_by: bool,
+    pub(crate) viewer_blocks: bool,
+    pub(crate) blocked_by: bool,
 }
 
 impl UserContentAccess {
-    fn can_view(&self, is_owner: bool) -> bool {
+    pub(crate) fn can_view(&self, is_owner: bool) -> bool {
         !self.viewer_blocks
             && !self.blocked_by
             && (is_owner || !self.is_private || self.viewer_follows)
@@ -170,6 +138,9 @@ struct ExportCounts {
     outgoing_follow_requests: i64,
     notifications: i64,
     notification_preferences: i64,
+    comment_likes: i64,
+    poll_options: i64,
+    poll_votes: i64,
 }
 
 impl ExportCounts {
@@ -199,6 +170,9 @@ impl ExportCounts {
             self.outgoing_follow_requests,
             self.notifications,
             self.notification_preferences,
+            self.comment_likes,
+            self.poll_options,
+            self.poll_votes,
         ]
         .into_iter()
         .try_fold(0_i64, i64::checked_add)
@@ -228,6 +202,28 @@ struct ExportProfile {
 #[derive(Serialize, sqlx::FromRow)]
 struct ExportLike {
     post_id: String,
+    reaction: String,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct ExportCommentLike {
+    comment_id: String,
+    created_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct ExportPollOption {
+    post_id: String,
+    position: i8,
+    label: String,
+    ends_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+struct ExportPollVote {
+    post_id: String,
+    position: i8,
     created_at: DateTime<Utc>,
 }
 
@@ -256,6 +252,7 @@ struct ExportNotification {
     actor_id: String,
     kind: String,
     post_id: Option<String>,
+    comment_id: Option<String>,
     read_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
 }
@@ -267,6 +264,8 @@ struct ExportNotificationPreferences {
     new_followers: bool,
     post_likes: bool,
     post_comments: bool,
+    comment_replies: bool,
+    mentions: bool,
     updated_at: Option<DateTime<Utc>>,
 }
 
@@ -385,30 +384,9 @@ pub(crate) struct AccountDataExport {
     notifications: Vec<ExportNotification>,
     notification_preferences: ExportNotificationPreferences,
     settings: ExportSettings,
-}
-
-fn post_feed_row_to_response(row: PostFeedRow) -> PostWithUser {
-    PostWithUser {
-        id: row.id,
-        content: row.content,
-        image_url: row.image_url,
-        image_alt: row.image_alt,
-        content_warning: row.content_warning,
-        likes_count: row.likes_count,
-        comments_count: row.comments_count,
-        created_at: row.created_at,
-        user: UserProfile {
-            id: row.user_id,
-            username: row.username,
-            bio: row.bio,
-            avatar_url: row.avatar_url,
-            posts_count: row.user_posts_count,
-            created_at: row.user_created_at,
-        },
-        is_liked: row.is_liked,
-        is_saved: row.is_saved,
-        is_pinned: row.is_pinned,
-    }
+    comment_likes: Vec<ExportCommentLike>,
+    poll_options: Vec<ExportPollOption>,
+    poll_votes: Vec<ExportPollVote>,
 }
 
 async fn block_directions(
@@ -448,7 +426,7 @@ pub(crate) async fn blocked_pair_exists(
     Ok(directions.current_blocks || directions.blocked_by)
 }
 
-async fn user_content_access(
+pub(crate) async fn user_content_access(
     pool: &MySqlPool,
     viewer_id: Option<&str>,
     target_user_id: &str,
@@ -502,6 +480,28 @@ pub(crate) async fn profile_content_is_visible(
     Ok(true)
 }
 
+/// Locks account rows in id order, the first locks of every social write.
+pub(crate) async fn lock_accounts(
+    transaction: &mut sqlx::Transaction<'_, MySql>,
+    accounts: &[String],
+) -> Result<(), StatusCode> {
+    let mut statement = QueryBuilder::<MySql>::new("SELECT id FROM users WHERE id IN (");
+    let mut list = statement.separated(", ");
+    for account in accounts {
+        list.push_bind(account.clone());
+    }
+    statement.push(") ORDER BY id FOR UPDATE");
+    statement
+        .build()
+        .fetch_all(&mut **transaction)
+        .await
+        .map_err(|error| {
+            tracing::error!(error = %error, "failed to lock accounts");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    Ok(())
+}
+
 /// Locks both accounts by id and then the post, so interactions, relationship
 /// changes and account deletion always take these rows in the same order.
 /// Returns the post author after checking that `viewer_id` may interact.
@@ -512,6 +512,7 @@ pub(crate) async fn begin_post_interaction(
     pool: &MySqlPool,
     viewer_id: &str,
     post_id: &str,
+    other_accounts: &[String],
 ) -> Result<(sqlx::Transaction<'static, MySql>, String), StatusCode> {
     let internal = |error: sqlx::Error| {
         tracing::error!(error = %error, "failed to lock post interaction");
@@ -524,12 +525,10 @@ pub(crate) async fn begin_post_interaction(
         .map_err(internal)?
         .ok_or(StatusCode::NOT_FOUND)?;
     let mut transaction = pool.begin().await.map_err(internal)?;
-    query("SELECT id FROM users WHERE id IN (?, ?) ORDER BY id FOR UPDATE")
-        .bind(viewer_id)
-        .bind(&author_id)
-        .fetch_all(&mut *transaction)
-        .await
-        .map_err(internal)?;
+    let mut accounts = other_accounts.to_vec();
+    accounts.push(viewer_id.to_owned());
+    accounts.push(author_id.clone());
+    lock_accounts(&mut transaction, &accounts).await?;
     let access = query_as::<_, UserContentAccess>(
         "SELECT (u.is_private <> 0) AS is_private,
                 EXISTS(
@@ -574,7 +573,11 @@ fn post_media_path_is_valid(path: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'_' | b'-' | b'.'))
 }
 
-async fn remove_unreferenced_post_upload(pool: &MySqlPool, url: Option<&str>, user_id: &str) {
+pub(crate) async fn remove_unreferenced_post_upload(
+    pool: &MySqlPool,
+    url: Option<&str>,
+    user_id: &str,
+) {
     let Some(url) = url else {
         return;
     };
@@ -1201,6 +1204,23 @@ pub async fn get_profile(
     Ok(Json(profile))
 }
 
+pub async fn get_profile_by_username(
+    State(pool): State<MySqlPool>,
+    Path(username): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<ProfileDetail>, StatusCode> {
+    let user_id: String = query_scalar("SELECT id FROM users WHERE username = ?")
+        .bind(username.trim_start_matches('@'))
+        .fetch_optional(&pool)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    visible_profile(&pool, &headers, &user_id)
+        .await?
+        .map(Json)
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
 pub async fn follow_user(
     State(pool): State<MySqlPool>,
     Path(target_user_id): Path<String>,
@@ -1273,7 +1293,7 @@ pub async fn follow_user(
             &target_user_id,
             &current_user_id,
             NotificationKind::FollowRequest,
-            None,
+            Subject::Account,
         )
         .await?;
         transaction
@@ -1351,7 +1371,7 @@ pub async fn follow_user(
             &target_user_id,
             &current_user_id,
             NotificationKind::FollowRequest,
-            None,
+            Subject::Account,
         )
         .await?;
     } else {
@@ -1366,7 +1386,7 @@ pub async fn follow_user(
             &target_user_id,
             &current_user_id,
             NotificationKind::FollowRequest,
-            None,
+            Subject::Account,
         )
         .await?;
         query(
@@ -1384,7 +1404,7 @@ pub async fn follow_user(
             &target_user_id,
             &current_user_id,
             NotificationKind::NewFollower,
-            None,
+            Subject::Account,
         )
         .await?;
     }
@@ -1441,7 +1461,7 @@ pub async fn unfollow_user(
         &target_user_id,
         &current_user_id,
         NotificationKind::FollowRequest,
-        None,
+        Subject::Account,
     )
     .await?;
     delete_notification_event(
@@ -1449,7 +1469,7 @@ pub async fn unfollow_user(
         &target_user_id,
         &current_user_id,
         NotificationKind::NewFollower,
-        None,
+        Subject::Account,
     )
     .await?;
     transaction
@@ -1680,7 +1700,7 @@ pub async fn accept_follow_request(
             &target_id,
             &requester_id,
             NotificationKind::FollowRequest,
-            None,
+            Subject::Account,
         )
         .await?;
         upsert_notification(
@@ -1688,7 +1708,7 @@ pub async fn accept_follow_request(
             &requester_id,
             &target_id,
             NotificationKind::FollowAccepted,
-            None,
+            Subject::Account,
         )
         .await?;
     }
@@ -1741,7 +1761,7 @@ pub async fn reject_follow_request(
         &target_id,
         &requester_id,
         NotificationKind::FollowRequest,
-        None,
+        Subject::Account,
     )
     .await?;
     transaction
@@ -2048,8 +2068,15 @@ pub async fn export_account_data(
             (SELECT COUNT(*) FROM follow_requests WHERE target_id = ?) AS incoming_follow_requests,
             (SELECT COUNT(*) FROM follow_requests WHERE requester_id = ?) AS outgoing_follow_requests,
             (SELECT COUNT(*) FROM notifications WHERE recipient_id = ?) AS notifications,
-            (SELECT COUNT(*) FROM notification_preferences WHERE user_id = ?) AS notification_preferences",
+            (SELECT COUNT(*) FROM notification_preferences WHERE user_id = ?) AS notification_preferences,
+            (SELECT COUNT(*) FROM comment_likes WHERE user_id = ?) AS comment_likes,
+            (SELECT COUNT(*) FROM post_poll_options choice
+                INNER JOIN posts polled ON polled.id = choice.post_id WHERE polled.user_id = ?) AS poll_options,
+            (SELECT COUNT(*) FROM post_poll_votes WHERE user_id = ?) AS poll_votes",
     )
+    .bind(&authenticated_session.user_id)
+    .bind(&authenticated_session.user_id)
+    .bind(&authenticated_session.user_id)
     .bind(&authenticated_session.user_id)
     .bind(&authenticated_session.user_id)
     .bind(&authenticated_session.user_id)
@@ -2106,7 +2133,7 @@ pub async fn export_account_data(
 
     let posts = query_as::<_, Post>(
         "SELECT id, user_id, content, image_url, image_alt, content_warning, likes_count, comments_count,
-                created_at, updated_at
+                quoted_post_id, created_at, updated_at, edited_at
          FROM posts WHERE user_id = ? ORDER BY created_at ASC, id ASC",
     )
     .bind(&authenticated_session.user_id)
@@ -2115,7 +2142,7 @@ pub async fn export_account_data(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let comments = query_as::<_, Comment>(
-        "SELECT id, post_id, user_id, content, created_at, updated_at
+        "SELECT id, post_id, user_id, parent_id, content, likes_count, created_at, updated_at, edited_at
          FROM comments WHERE user_id = ? ORDER BY created_at ASC, id ASC",
     )
     .bind(&authenticated_session.user_id)
@@ -2124,7 +2151,7 @@ pub async fn export_account_data(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     let likes = query_as::<_, ExportLike>(
-        "SELECT post_id, created_at FROM likes
+        "SELECT post_id, reaction, created_at FROM likes
          WHERE user_id = ? ORDER BY created_at ASC, id ASC",
     )
     .bind(&authenticated_session.user_id)
@@ -2298,7 +2325,7 @@ pub async fn export_account_data(
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let notifications = query_as::<_, ExportNotification>(
-        "SELECT id, actor_id, kind, post_id, read_at, created_at
+        "SELECT id, actor_id, kind, post_id, comment_id, read_at, created_at
          FROM notifications WHERE recipient_id = ?
          ORDER BY created_at ASC, id ASC",
     )
@@ -2313,6 +2340,8 @@ pub async fn export_account_data(
             COALESCE(preference.notify_new_followers, TRUE) AS new_followers,
             COALESCE(preference.notify_post_likes, TRUE) AS post_likes,
             COALESCE(preference.notify_post_comments, TRUE) AS post_comments,
+            COALESCE(preference.notify_comment_replies, TRUE) AS comment_replies,
+            COALESCE(preference.notify_mentions, TRUE) AS mentions,
             preference.updated_at
          FROM users account_user
          LEFT JOIN notification_preferences preference
@@ -2324,6 +2353,33 @@ pub async fn export_account_data(
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+    let comment_likes = query_as::<_, ExportCommentLike>(
+        "SELECT comment_id, created_at FROM comment_likes
+         WHERE user_id = ? ORDER BY created_at ASC, comment_id ASC",
+    )
+    .bind(&authenticated_session.user_id)
+    .fetch_all(&mut *transaction)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let poll_options = query_as::<_, ExportPollOption>(
+        "SELECT choice.post_id, choice.position, choice.label, poll.ends_at
+         FROM post_poll_options choice
+         INNER JOIN post_polls poll ON poll.post_id = choice.post_id
+         INNER JOIN posts polled ON polled.id = choice.post_id
+         WHERE polled.user_id = ? ORDER BY choice.post_id, choice.position",
+    )
+    .bind(&authenticated_session.user_id)
+    .fetch_all(&mut *transaction)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let poll_votes = query_as::<_, ExportPollVote>(
+        "SELECT post_id, position, created_at FROM post_poll_votes
+         WHERE user_id = ? ORDER BY created_at ASC, post_id ASC",
+    )
+    .bind(&authenticated_session.user_id)
+    .fetch_all(&mut *transaction)
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let settings = query_as::<_, ExportSettings>(
         "SELECT COALESCE(setting.message_policy, 'everyone') AS message_policy,
                 COALESCE(setting.search_indexing, FALSE) AS search_indexing
@@ -2393,6 +2449,9 @@ pub async fn export_account_data(
             notifications,
             notification_preferences,
             settings,
+            comment_likes,
+            poll_options,
+            poll_votes,
         }),
     ))
 }
@@ -2459,8 +2518,11 @@ pub async fn delete_account(
     query(
         "UPDATE posts AS post
          INNER JOIN (
-             SELECT post_id, COUNT(*) AS removed_count
-             FROM comments WHERE user_id = ? GROUP BY post_id
+             SELECT removed.post_id, COUNT(*) AS removed_count
+             FROM comments removed
+             LEFT JOIN comments parent ON parent.id = removed.parent_id
+             WHERE removed.user_id = ? OR parent.user_id = ?
+             GROUP BY removed.post_id
          ) AS removed_comments ON removed_comments.post_id = post.id
          SET post.comments_count = GREATEST(
              post.comments_count - CAST(removed_comments.removed_count AS SIGNED), 0
@@ -2469,10 +2531,25 @@ pub async fn delete_account(
     )
     .bind(&authenticated_session.user_id)
     .bind(&authenticated_session.user_id)
+    .bind(&authenticated_session.user_id)
     .execute(&mut *transaction)
     .await
     .map_err(|error| {
         tracing::error!(error = %error, "failed to reconcile comments during account deletion");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+
+    query(
+        "UPDATE comments AS comment
+         INNER JOIN comment_likes AS removed ON removed.comment_id = comment.id
+         SET comment.likes_count = GREATEST(comment.likes_count - 1, 0)
+         WHERE removed.user_id = ?",
+    )
+    .bind(&authenticated_session.user_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| {
+        tracing::error!(error = %error, "failed to reconcile comment likes during account deletion");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
 
@@ -2522,7 +2599,7 @@ pub async fn delete_account(
     ))
 }
 
-fn normalized_image_alt(
+pub(crate) fn normalized_image_alt(
     image_url: Option<&str>,
     description: Option<&str>,
 ) -> Result<Option<String>, StatusCode> {
@@ -2535,7 +2612,9 @@ fn normalized_image_alt(
     Ok(Some(description.to_owned()))
 }
 
-fn normalized_content_warning(value: Option<&str>) -> Result<Option<String>, StatusCode> {
+pub(crate) fn normalized_content_warning(
+    value: Option<&str>,
+) -> Result<Option<String>, StatusCode> {
     let Some(value) = value else {
         return Ok(None);
     };
@@ -2545,408 +2624,13 @@ fn normalized_content_warning(value: Option<&str>) -> Result<Option<String>, Sta
     Ok((!value.trim().is_empty()).then(|| value.trim().to_owned()))
 }
 
-// Post handlers
-pub async fn create_post(
-    State(pool): State<MySqlPool>,
-    headers: HeaderMap,
-    Json(payload): Json<CreatePost>,
-) -> Result<Json<Post>, StatusCode> {
-    let user_id = get_current_user(&pool, &headers).await?;
-    let content = payload.content.trim();
-    let image_filename_prefix = format!("post_{}_", user_id);
-    if !bounded_text_is_valid(content, 1, MAXIMUM_POST_CHARACTERS)
-        || payload.image_url.as_deref().is_some_and(|path| {
-            !stored_image_path_belongs_to_user(path, "/uploads/posts/", &image_filename_prefix)
-        })
-    {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-
-    let image_alt =
-        normalized_image_alt(payload.image_url.as_deref(), payload.image_alt.as_deref())?;
-
-    let content_warning = normalized_content_warning(payload.content_warning.as_deref())?;
-    let post_id = Uuid::new_v4().to_string();
-    let now = Utc::now();
-    let mut transaction = pool.begin().await.map_err(|error| {
-        tracing::error!(error = %error, "failed to begin post creation transaction");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-
-    enforce_creation_budget(&mut transaction, &user_id, Creation::Post).await?;
-    query(
-        "INSERT INTO posts (id, user_id, content, image_url, image_alt, content_warning, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&post_id)
-    .bind(&user_id)
-    .bind(content)
-    .bind(&payload.image_url)
-    .bind(&image_alt)
-    .bind(&content_warning)
-    .bind(now)
-    .bind(now)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|e| {
-        tracing::error!(error = %e, "failed to create post");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-
-    if let Some(image_url) = payload.image_url.as_deref() {
-        let claimed = claim_post_upload(&mut transaction, &user_id, image_url, &post_id)
-            .await
-            .map_err(|error| {
-                tracing::error!(error = %error, "failed to claim post upload");
-                StatusCode::INTERNAL_SERVER_ERROR
-            })?;
-        if !claimed {
-            return Err(StatusCode::BAD_REQUEST);
-        }
-    }
-
-    transaction.commit().await.map_err(|error| {
-        tracing::error!(error = %error, "failed to commit post creation");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-
-    let post = query_as::<_, Post>("SELECT * FROM posts WHERE id = ?")
-        .bind(&post_id)
-        .fetch_one(&pool)
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "failed to fetch newly created post");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-
-    Ok(Json(post))
-}
-
-pub(crate) async fn visible_post(
-    pool: &MySqlPool,
-    headers: &HeaderMap,
-    post_id: &str,
-) -> Result<Option<PostWithUser>, StatusCode> {
-    let current_user_id = get_current_user(pool, headers).await.ok();
-    visible_post_for_viewer(pool, current_user_id.as_deref(), post_id).await
-}
-
-pub(crate) async fn visible_post_for_viewer(
-    pool: &MySqlPool,
-    current_user_id: Option<&str>,
-    post_id: &str,
-) -> Result<Option<PostWithUser>, StatusCode> {
-    let row = query_as::<_, PostFeedRow>(
-        "SELECT p.id, p.content, p.image_url, p.image_alt, p.content_warning, p.likes_count, p.comments_count, p.created_at,
-                u.id AS user_id, u.username, u.bio, u.avatar_url,
-                post_counts.posts_count AS user_posts_count,
-                u.created_at AS user_created_at,
-                (current_like.id IS NOT NULL) AS is_liked,
-                (current_save.user_id IS NOT NULL) AS is_saved,
-                EXISTS(SELECT 1 FROM profile_pins pin WHERE pin.user_id = p.user_id AND pin.post_id = p.id) AS is_pinned
-         FROM posts p
-         INNER JOIN users u ON u.id = p.user_id
-         INNER JOIN (
-             SELECT user_id, COUNT(*) AS posts_count
-             FROM posts
-             GROUP BY user_id
-         ) post_counts ON post_counts.user_id = p.user_id
-         LEFT JOIN likes current_like
-           ON current_like.post_id = p.id AND current_like.user_id = ?
-         LEFT JOIN saved_posts current_save
-           ON current_save.post_id = p.id AND current_save.user_id = ?
-         WHERE p.id = ?
-           AND NOT EXISTS(
-               SELECT 1 FROM user_blocks block_pair
-               WHERE (block_pair.blocker_id = ? AND block_pair.blocked_id = p.user_id)
-                  OR (block_pair.blocker_id = p.user_id AND block_pair.blocked_id = ?)
-           )
-           AND NOT EXISTS(
-               SELECT 1 FROM hidden_posts hidden
-               WHERE hidden.user_id = ? AND hidden.post_id = p.id
-           )
-           AND (
-               u.is_private = 0
-               OR p.user_id = ?
-               OR EXISTS(
-                   SELECT 1 FROM follows private_follow
-                   WHERE private_follow.follower_id = ?
-                     AND private_follow.followed_id = p.user_id
-               )
-           )
-         LIMIT 1",
-    )
-    .bind(current_user_id)
-    .bind(current_user_id)
-    .bind(post_id)
-    .bind(current_user_id)
-    .bind(current_user_id)
-    .bind(current_user_id)
-    .bind(current_user_id)
-    .bind(current_user_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| {
-        tracing::error!(error = %error, "failed to fetch visible post");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-
-    Ok(row.map(post_feed_row_to_response))
-}
-
-pub async fn get_post(
-    State(pool): State<MySqlPool>,
-    Path(post_id): Path<String>,
-    headers: HeaderMap,
-) -> Result<Json<PostWithUser>, StatusCode> {
-    if Uuid::parse_str(&post_id).is_err() {
-        return Err(StatusCode::NOT_FOUND);
-    }
-
-    visible_post(&pool, &headers, &post_id)
-        .await?
-        .map(Json)
-        .ok_or(StatusCode::NOT_FOUND)
-}
-
-pub async fn get_posts(
-    State(pool): State<MySqlPool>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<PostWithUser>>, StatusCode> {
-    let current_user_id = get_current_user(&pool, &headers).await.ok();
-    let (limit, offset) =
-        bounded_pagination(&params, 10, MAXIMUM_PAGE_SIZE, MAXIMUM_STANDARD_OFFSET)?;
-
-    let rows = query_as::<_, PostFeedRow>(
-        "SELECT p.id, p.content, p.image_url, p.image_alt, p.content_warning, p.likes_count, p.comments_count, p.created_at,
-                u.id AS user_id, u.username, u.bio, u.avatar_url,
-                post_counts.posts_count AS user_posts_count,
-                u.created_at AS user_created_at,
-                (current_like.id IS NOT NULL) AS is_liked,
-                (current_save.user_id IS NOT NULL) AS is_saved,
-                EXISTS(SELECT 1 FROM profile_pins pin WHERE pin.user_id = p.user_id AND pin.post_id = p.id) AS is_pinned
-         FROM posts p
-         INNER JOIN users u ON u.id = p.user_id
-         INNER JOIN (
-             SELECT user_id, COUNT(*) AS posts_count
-             FROM posts
-             GROUP BY user_id
-         ) post_counts ON post_counts.user_id = p.user_id
-         LEFT JOIN likes current_like
-           ON current_like.post_id = p.id AND current_like.user_id = ?
-         LEFT JOIN saved_posts current_save
-           ON current_save.post_id = p.id AND current_save.user_id = ?
-         WHERE NOT EXISTS(
-             SELECT 1 FROM user_blocks block_pair
-             WHERE (block_pair.blocker_id = ? AND block_pair.blocked_id = p.user_id)
-                OR (block_pair.blocker_id = p.user_id AND block_pair.blocked_id = ?)
-         )
-           AND NOT EXISTS(
-               SELECT 1 FROM user_mutes mute_pair
-               WHERE mute_pair.muter_id = ? AND mute_pair.muted_id = p.user_id
-           )
-           AND NOT EXISTS(
-               SELECT 1 FROM hidden_posts hidden
-               WHERE hidden.user_id = ? AND hidden.post_id = p.id
-           )
-           AND (
-               u.is_private = 0
-               OR p.user_id = ?
-               OR EXISTS(
-                   SELECT 1 FROM follows private_follow
-                   WHERE private_follow.follower_id = ?
-                     AND private_follow.followed_id = p.user_id
-               )
-           )
-         ORDER BY p.created_at DESC
-         LIMIT ? OFFSET ?",
-    )
-    .bind(current_user_id.as_deref())
-    .bind(current_user_id.as_deref())
-    .bind(current_user_id.as_deref())
-    .bind(current_user_id.as_deref())
-    .bind(current_user_id.as_deref())
-    .bind(current_user_id.as_deref())
-    .bind(current_user_id.as_deref())
-    .bind(current_user_id.as_deref())
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(Json(
-        rows.into_iter().map(post_feed_row_to_response).collect(),
-    ))
-}
-
-pub async fn get_following_feed(
-    State(pool): State<MySqlPool>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<PostWithUser>>, StatusCode> {
-    let current_user_id = get_current_user(&pool, &headers).await?;
-    let (limit, offset) =
-        bounded_pagination(&params, 10, MAXIMUM_PAGE_SIZE, MAXIMUM_STANDARD_OFFSET)?;
-
-    let rows = query_as::<_, PostFeedRow>(
-        "SELECT p.id, p.content, p.image_url, p.image_alt, p.content_warning, p.likes_count, p.comments_count, p.created_at,
-                u.id AS user_id, u.username, u.bio, u.avatar_url,
-                post_counts.posts_count AS user_posts_count,
-                u.created_at AS user_created_at,
-                (current_like.id IS NOT NULL) AS is_liked,
-                (current_save.user_id IS NOT NULL) AS is_saved,
-                EXISTS(SELECT 1 FROM profile_pins pin WHERE pin.user_id = p.user_id AND pin.post_id = p.id) AS is_pinned
-         FROM follows relationship
-         INNER JOIN posts p ON p.user_id = relationship.followed_id
-         INNER JOIN users u ON u.id = p.user_id
-         INNER JOIN (
-             SELECT user_id, COUNT(*) AS posts_count
-             FROM posts
-             GROUP BY user_id
-         ) post_counts ON post_counts.user_id = p.user_id
-         LEFT JOIN likes current_like
-           ON current_like.post_id = p.id AND current_like.user_id = ?
-         LEFT JOIN saved_posts current_save
-           ON current_save.post_id = p.id AND current_save.user_id = ?
-         WHERE relationship.follower_id = ?
-           AND NOT EXISTS(
-               SELECT 1 FROM user_blocks block_pair
-               WHERE (block_pair.blocker_id = ? AND block_pair.blocked_id = p.user_id)
-                  OR (block_pair.blocker_id = p.user_id AND block_pair.blocked_id = ?)
-           )
-           AND NOT EXISTS(
-               SELECT 1 FROM user_mutes mute_pair
-               WHERE mute_pair.muter_id = ? AND mute_pair.muted_id = p.user_id
-           )
-           AND NOT EXISTS(
-               SELECT 1 FROM hidden_posts hidden
-               WHERE hidden.user_id = ? AND hidden.post_id = p.id
-           )
-         ORDER BY p.created_at DESC
-         LIMIT ? OFFSET ?",
-    )
-    .bind(&current_user_id)
-    .bind(&current_user_id)
-    .bind(&current_user_id)
-    .bind(&current_user_id)
-    .bind(&current_user_id)
-    .bind(&current_user_id)
-    .bind(&current_user_id)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&pool)
-    .await
-    .map_err(|error| {
-        tracing::error!(error = %error, "failed to fetch following feed");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-
-    Ok(Json(
-        rows.into_iter().map(post_feed_row_to_response).collect(),
-    ))
-}
-
-pub async fn like_post(
-    State(pool): State<MySqlPool>,
-    Path(post_id): Path<String>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, StatusCode> {
-    let user_id = get_current_user(&pool, &headers).await?;
-    let like_id = Uuid::new_v4().to_string();
-    let now = Utc::now();
-    let (mut transaction, post_author_id) =
-        begin_post_interaction(&pool, &user_id, &post_id).await?;
-
-    let existing_like: Option<String> =
-        query_scalar("SELECT id FROM likes WHERE post_id = ? AND user_id = ?")
-            .bind(&post_id)
-            .bind(&user_id)
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let liked = if existing_like.is_some() {
-        query("DELETE FROM likes WHERE post_id = ? AND user_id = ?")
-            .bind(&post_id)
-            .bind(&user_id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-        query("UPDATE posts SET likes_count = GREATEST(likes_count - 1, 0) WHERE id = ?")
-            .bind(&post_id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-        delete_notification_event(
-            &mut transaction,
-            &post_author_id,
-            &user_id,
-            NotificationKind::PostLike,
-            Some(&post_id),
-        )
-        .await?;
-
-        false
-    } else {
-        query("INSERT INTO likes (id, post_id, user_id, created_at) VALUES (?, ?, ?, ?)")
-            .bind(&like_id)
-            .bind(&post_id)
-            .bind(&user_id)
-            .bind(now)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-        query("UPDATE posts SET likes_count = likes_count + 1 WHERE id = ?")
-            .bind(&post_id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-        upsert_notification(
-            &mut transaction,
-            &post_author_id,
-            &user_id,
-            NotificationKind::PostLike,
-            Some(&post_id),
-        )
-        .await?;
-
-        true
-    };
-
-    let likes_count: i64 = query_scalar("SELECT likes_count FROM posts WHERE id = ?")
-        .bind(&post_id)
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    transaction
-        .commit()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    if liked {
-        publish(&post_author_id, Signal::Notifications);
-    }
-
-    Ok(Json(json!({
-        "liked": liked,
-        "likes_count": likes_count
-    })))
-}
-
 pub async fn save_post(
     State(pool): State<MySqlPool>,
     Path(post_id): Path<String>,
     headers: HeaderMap,
 ) -> Result<Json<Value>, StatusCode> {
     let user_id = get_current_user(&pool, &headers).await?;
-    let (mut transaction, _) = begin_post_interaction(&pool, &user_id, &post_id).await?;
+    let (mut transaction, _) = begin_post_interaction(&pool, &user_id, &post_id, &[]).await?;
 
     let already_saved: Option<String> = query_scalar(
         "SELECT user_id FROM saved_posts
@@ -2986,257 +2670,6 @@ pub async fn save_post(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     Ok(Json(json!({ "saved": saved })))
-}
-
-#[derive(sqlx::FromRow)]
-struct SavedPostCollectionRow {
-    #[sqlx(flatten)]
-    post: PostFeedRow,
-    collection_id: Option<String>,
-}
-
-#[derive(Serialize)]
-pub struct SavedPostWithCollection {
-    #[serde(flatten)]
-    post: PostWithUser,
-    collection_id: Option<String>,
-}
-
-pub async fn get_saved_posts(
-    State(pool): State<MySqlPool>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<SavedPostWithCollection>>, StatusCode> {
-    let user_id = get_current_user(&pool, &headers).await?;
-    let (limit, offset) =
-        bounded_pagination(&params, 10, MAXIMUM_PAGE_SIZE, MAXIMUM_STANDARD_OFFSET)?;
-
-    let collection_filter = match params.get("collection_id").map(String::as_str) {
-        None => None,
-        Some("unfiled") => Some("unfiled".to_owned()),
-        Some(value) => {
-            let id = Uuid::parse_str(value)
-                .map_err(|_| StatusCode::BAD_REQUEST)?
-                .to_string();
-            let owned = query_scalar::<_, i64>(
-                "SELECT COUNT(*) FROM saved_collections WHERE id = ? AND user_id = ?",
-            )
-            .bind(&id)
-            .bind(&user_id)
-            .fetch_one(&pool)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            if owned == 0 {
-                return Err(StatusCode::NOT_FOUND);
-            }
-            Some(id)
-        }
-    };
-    let rows = query_as::<_, SavedPostCollectionRow>(
-        "SELECT p.id, p.content, p.image_url, p.image_alt, p.content_warning, p.likes_count, p.comments_count, p.created_at,
-                u.id AS user_id, u.username, u.bio, u.avatar_url,
-                post_counts.posts_count AS user_posts_count,
-                u.created_at AS user_created_at,
-                (current_like.id IS NOT NULL) AS is_liked,
-                TRUE AS is_saved,
-                EXISTS(SELECT 1 FROM profile_pins pin WHERE pin.user_id = p.user_id AND pin.post_id = p.id) AS is_pinned,
-                assignment.collection_id
-         FROM saved_posts saved
-         LEFT JOIN saved_collection_posts assignment ON assignment.user_id = saved.user_id AND assignment.post_id = saved.post_id
-         INNER JOIN posts p ON p.id = saved.post_id
-         INNER JOIN users u ON u.id = p.user_id
-         INNER JOIN (
-             SELECT user_id, COUNT(*) AS posts_count
-             FROM posts
-             GROUP BY user_id
-         ) post_counts ON post_counts.user_id = p.user_id
-         LEFT JOIN likes current_like
-           ON current_like.post_id = p.id AND current_like.user_id = ?
-         WHERE saved.user_id = ?
-           AND NOT EXISTS(
-               SELECT 1 FROM user_blocks block_pair
-               WHERE (block_pair.blocker_id = ? AND block_pair.blocked_id = p.user_id)
-                  OR (block_pair.blocker_id = p.user_id AND block_pair.blocked_id = ?)
-           )
-           AND NOT EXISTS(
-               SELECT 1 FROM user_mutes mute_pair
-               WHERE mute_pair.muter_id = ? AND mute_pair.muted_id = p.user_id
-           )
-           AND NOT EXISTS(
-               SELECT 1 FROM hidden_posts hidden
-               WHERE hidden.user_id = ? AND hidden.post_id = p.id
-           )
-           AND (
-               u.is_private = 0
-               OR p.user_id = ?
-               OR EXISTS(
-                   SELECT 1 FROM follows private_follow
-                   WHERE private_follow.follower_id = ?
-                     AND private_follow.followed_id = p.user_id
-               )
-           )
-           AND (? IS NULL OR (? = 'unfiled' AND assignment.collection_id IS NULL) OR assignment.collection_id = ?)
-         ORDER BY saved.created_at DESC, saved.post_id DESC
-         LIMIT ? OFFSET ?",
-    )
-    .bind(&user_id)
-    .bind(&user_id)
-    .bind(&user_id)
-    .bind(&user_id)
-    .bind(&user_id)
-    .bind(&user_id)
-    .bind(&user_id)
-    .bind(&user_id)
-    .bind(&collection_filter)
-    .bind(&collection_filter)
-    .bind(&collection_filter)
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&pool)
-    .await
-    .map_err(|error| {
-        tracing::error!(error = %error, "failed to fetch saved posts");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-
-    Ok(Json(
-        rows.into_iter()
-            .map(|row| SavedPostWithCollection {
-                post: post_feed_row_to_response(row.post),
-                collection_id: row.collection_id,
-            })
-            .collect(),
-    ))
-}
-
-// Comment handlers
-pub async fn create_comment(
-    State(pool): State<MySqlPool>,
-    Path(post_id): Path<String>,
-    headers: HeaderMap,
-    Json(payload): Json<CreateComment>,
-) -> Result<Json<Comment>, StatusCode> {
-    let user_id = get_current_user(&pool, &headers).await?;
-    let content = payload.content.trim();
-    if !bounded_text_is_valid(content, 1, MAXIMUM_COMMENT_CHARACTERS) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-
-    let comment_id = Uuid::new_v4().to_string();
-    let now = Utc::now();
-    let (mut transaction, post_author_id) =
-        begin_post_interaction(&pool, &user_id, &post_id).await?;
-    enforce_creation_budget(&mut transaction, &user_id, Creation::Comment).await?;
-
-    query(
-        "INSERT INTO comments (id, post_id, user_id, content, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&comment_id)
-    .bind(&post_id)
-    .bind(&user_id)
-    .bind(content)
-    .bind(now)
-    .bind(now)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let comment = query_as::<_, Comment>("SELECT * FROM comments WHERE id = ?")
-        .bind(&comment_id)
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    // Update comments count
-    query("UPDATE posts SET comments_count = comments_count + 1 WHERE id = ?")
-        .bind(&post_id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    upsert_notification(
-        &mut transaction,
-        &post_author_id,
-        &user_id,
-        NotificationKind::PostComment,
-        Some(&post_id),
-    )
-    .await?;
-
-    transaction
-        .commit()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    publish(&post_author_id, Signal::Notifications);
-
-    Ok(Json(comment))
-}
-
-pub async fn get_comments(
-    State(pool): State<MySqlPool>,
-    Path(post_id): Path<String>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<Value>>, StatusCode> {
-    let current_user_id = get_current_user(&pool, &headers).await.ok();
-    let post_author_id: Option<String> = query_scalar("SELECT user_id FROM posts WHERE id = ?")
-        .bind(&post_id)
-        .fetch_optional(&pool)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let post_author_id = post_author_id.ok_or(StatusCode::NOT_FOUND)?;
-    let access = user_content_access(&pool, current_user_id.as_deref(), &post_author_id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    if access.viewer_blocks || access.blocked_by {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    if !access.can_view(current_user_id.as_deref() == Some(post_author_id.as_str())) {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    let comments = query_as::<_, CommentFeedRow>(
-        "SELECT c.id, c.content, c.created_at,
-                u.id AS user_id, u.username, u.avatar_url
-         FROM comments c
-         INNER JOIN users u ON u.id = c.user_id
-         WHERE c.post_id = ?
-           AND NOT EXISTS(
-               SELECT 1 FROM user_blocks block_pair
-               WHERE (block_pair.blocker_id = ? AND block_pair.blocked_id = c.user_id)
-                  OR (block_pair.blocker_id = c.user_id AND block_pair.blocked_id = ?)
-           )
-           AND NOT EXISTS(
-               SELECT 1 FROM user_mutes mute_pair
-               WHERE mute_pair.muter_id = ? AND mute_pair.muted_id = c.user_id
-           )
-         ORDER BY c.created_at ASC",
-    )
-    .bind(&post_id)
-    .bind(current_user_id.as_deref())
-    .bind(current_user_id.as_deref())
-    .bind(current_user_id.as_deref())
-    .fetch_all(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(Json(
-        comments
-            .into_iter()
-            .map(|comment| {
-                json!({
-                    "id": comment.id,
-                    "content": comment.content,
-                    "created_at": comment.created_at,
-                    "user": {
-                        "id": comment.user_id,
-                        "username": comment.username,
-                        "avatar_url": comment.avatar_url
-                    }
-                })
-            })
-            .collect(),
-    ))
 }
 
 // Update User Profile
@@ -3802,121 +3235,6 @@ pub async fn upload_post_image(
     Err(StatusCode::BAD_REQUEST)
 }
 
-// Update Post
-pub async fn update_post(
-    State(pool): State<MySqlPool>,
-    Path(post_id): Path<String>,
-    headers: HeaderMap,
-    Json(payload): Json<UpdatePost>,
-) -> Result<Json<Post>, StatusCode> {
-    let user_id = get_current_user(&pool, &headers).await?;
-    let content = payload.content.trim();
-    let image_filename_prefix = format!("post_{}_", user_id);
-    if !bounded_text_is_valid(content, 1, MAXIMUM_POST_CHARACTERS)
-        || payload.image_url.as_deref().is_some_and(|path| {
-            !stored_image_path_belongs_to_user(path, "/uploads/posts/", &image_filename_prefix)
-        })
-    {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-
-    let now = Utc::now();
-    let mut transaction = pool.begin().await.map_err(|error| {
-        tracing::error!(error = %error, "failed to begin post update transaction");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-
-    // Check ownership
-    let post = query_as::<_, Post>("SELECT * FROM posts WHERE id = ? FOR UPDATE")
-        .bind(&post_id)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-
-    if post.user_id != user_id {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    let content_warning = normalized_content_warning(
-        payload
-            .content_warning
-            .as_deref()
-            .or(post.content_warning.as_deref()),
-    )?;
-    let previous_image_url = post.image_url.clone();
-    // Older clients omit this field. Preserve it only for the same image;
-    // an explicit empty string clears it and a replacement gets a fresh value.
-    let description = if payload.image_alt.is_none() && post.image_url == payload.image_url {
-        post.image_alt.as_deref()
-    } else {
-        payload.image_alt.as_deref()
-    };
-    let image_alt = normalized_image_alt(payload.image_url.as_deref(), description)?;
-
-    if previous_image_url != payload.image_url {
-        // Distinguish an explicit replacement description from old clients
-        // that know only image_url. The compatibility trigger sees NULL as
-        // the old value while the final pair is written in this transaction.
-        query("UPDATE posts SET image_alt = NULL WHERE id = ?")
-            .bind(&post_id)
-            .execute(&mut *transaction)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        if let Some(previous_image_url) = previous_image_url.as_deref() {
-            mark_post_upload_deleting(&mut transaction, &post_id, previous_image_url)
-                .await
-                .map_err(|error| {
-                    tracing::error!(error = %error, "failed to release previous post upload");
-                    StatusCode::INTERNAL_SERVER_ERROR
-                })?;
-        }
-    }
-
-    query(
-        "UPDATE posts SET content = ?, image_url = ?, image_alt = ?, content_warning = ?, updated_at = ? WHERE id = ?",
-    )
-    .bind(content)
-    .bind(&payload.image_url)
-    .bind(&image_alt)
-    .bind(&content_warning)
-    .bind(now)
-    .bind(&post_id)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    if previous_image_url != payload.image_url {
-        if let Some(image_url) = payload.image_url.as_deref() {
-            let claimed = claim_post_upload(&mut transaction, &user_id, image_url, &post_id)
-                .await
-                .map_err(|error| {
-                    tracing::error!(error = %error, "failed to claim replacement post upload");
-                    StatusCode::INTERNAL_SERVER_ERROR
-                })?;
-            if !claimed {
-                return Err(StatusCode::BAD_REQUEST);
-            }
-        }
-    }
-
-    transaction.commit().await.map_err(|error| {
-        tracing::error!(error = %error, "failed to commit post update");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-
-    let updated_post = query_as::<_, Post>("SELECT * FROM posts WHERE id = ?")
-        .bind(&post_id)
-        .fetch_one(&pool)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    if previous_image_url != payload.image_url {
-        remove_unreferenced_post_upload(&pool, previous_image_url.as_deref(), &user_id).await;
-    }
-
-    Ok(Json(updated_post))
-}
-
 // Delete Post
 pub async fn delete_post(
     State(pool): State<MySqlPool>,
@@ -3965,294 +3283,6 @@ pub async fn delete_post(
     remove_unreferenced_post_upload(&pool, image_url.as_deref(), &user_id).await;
 
     Ok(Json(json!({"success": true})))
-}
-
-// Update Comment
-pub async fn update_comment(
-    State(pool): State<MySqlPool>,
-    Path(comment_id): Path<String>,
-    headers: HeaderMap,
-    Json(payload): Json<UpdateComment>,
-) -> Result<Json<Comment>, StatusCode> {
-    let user_id = get_current_user(&pool, &headers).await?;
-    let content = payload.content.trim();
-    if !bounded_text_is_valid(content, 1, MAXIMUM_COMMENT_CHARACTERS) {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-
-    let now = Utc::now();
-
-    // Check ownership
-    let comment = query_as::<_, Comment>("SELECT * FROM comments WHERE id = ?")
-        .bind(&comment_id)
-        .fetch_optional(&pool)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-
-    if comment.user_id != user_id {
-        return Err(StatusCode::FORBIDDEN);
-    }
-
-    query("UPDATE comments SET content = ?, updated_at = ? WHERE id = ?")
-        .bind(content)
-        .bind(now)
-        .bind(&comment_id)
-        .execute(&pool)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let updated_comment = query_as::<_, Comment>("SELECT * FROM comments WHERE id = ?")
-        .bind(&comment_id)
-        .fetch_one(&pool)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(Json(updated_comment))
-}
-
-// Delete Comment
-pub async fn delete_comment(
-    State(pool): State<MySqlPool>,
-    Path(comment_id): Path<String>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, StatusCode> {
-    let user_id = get_current_user(&pool, &headers).await?;
-    let mut transaction = pool
-        .begin()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let comment = query_as::<_, Comment>("SELECT * FROM comments WHERE id = ? FOR UPDATE")
-        .bind(&comment_id)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-
-    if comment.user_id != user_id {
-        return Err(StatusCode::FORBIDDEN);
-    }
-
-    let post_id = comment.post_id.clone();
-    let post_author_id: Option<String> =
-        query_scalar("SELECT user_id FROM posts WHERE id = ? FOR UPDATE")
-            .bind(&post_id)
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    query("DELETE FROM comments WHERE id = ?")
-        .bind(&comment_id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    // Update comments count
-    query("UPDATE posts SET comments_count = GREATEST(comments_count - 1, 0) WHERE id = ?")
-        .bind(&post_id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let remaining_comments: i64 =
-        query_scalar("SELECT COUNT(*) FROM comments WHERE post_id = ? AND user_id = ?")
-            .bind(&post_id)
-            .bind(&user_id)
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    if remaining_comments == 0 {
-        if let Some(post_author_id) = post_author_id {
-            delete_notification_event(
-                &mut transaction,
-                &post_author_id,
-                &user_id,
-                NotificationKind::PostComment,
-                Some(&post_id),
-            )
-            .await?;
-        }
-    }
-
-    transaction
-        .commit()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(Json(json!({"success": true})))
-}
-
-// Get User Posts
-pub async fn get_user_posts(
-    State(pool): State<MySqlPool>,
-    Path(user_id): Path<String>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Result<Json<Vec<PostWithUser>>, StatusCode> {
-    let current_user_id = get_current_user(&pool, &headers).await.ok();
-    if Uuid::parse_str(&user_id).is_err() {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    if !profile_content_is_visible(&pool, current_user_id.as_deref(), &user_id).await? {
-        return Ok(Json(Vec::new()));
-    }
-    let (limit, offset) =
-        bounded_pagination(&params, 50, MAXIMUM_PAGE_SIZE, MAXIMUM_STANDARD_OFFSET)?;
-
-    let rows = query_as::<_, PostFeedRow>(
-        "SELECT p.id, p.content, p.image_url, p.image_alt, p.content_warning, p.likes_count, p.comments_count, p.created_at,
-                u.id AS user_id, u.username, u.bio, u.avatar_url,
-                post_counts.posts_count AS user_posts_count,
-                u.created_at AS user_created_at,
-                (current_like.id IS NOT NULL) AS is_liked,
-                (current_save.user_id IS NOT NULL) AS is_saved,
-                EXISTS(SELECT 1 FROM profile_pins pin WHERE pin.user_id = p.user_id AND pin.post_id = p.id) AS is_pinned
-         FROM posts p
-         INNER JOIN users u ON u.id = p.user_id
-         INNER JOIN (
-             SELECT user_id, COUNT(*) AS posts_count
-             FROM posts
-             GROUP BY user_id
-         ) post_counts ON post_counts.user_id = p.user_id
-         LEFT JOIN likes current_like
-           ON current_like.post_id = p.id AND current_like.user_id = ?
-         LEFT JOIN saved_posts current_save
-           ON current_save.post_id = p.id AND current_save.user_id = ?
-         WHERE p.user_id = ?
-           AND NOT EXISTS(
-               SELECT 1 FROM hidden_posts hidden
-               WHERE hidden.user_id = ? AND hidden.post_id = p.id
-           )
-         ORDER BY p.created_at DESC
-         LIMIT ? OFFSET ?",
-    )
-    .bind(current_user_id.as_deref())
-    .bind(current_user_id.as_deref())
-    .bind(&user_id)
-    .bind(current_user_id.as_deref())
-    .bind(limit)
-    .bind(offset)
-    .fetch_all(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    Ok(Json(
-        rows.into_iter().map(post_feed_row_to_response).collect(),
-    ))
-}
-
-pub async fn search(
-    State(pool): State<MySqlPool>,
-    Query(params): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, StatusCode> {
-    let current_user_id = get_current_user(&pool, &headers).await?;
-    let search_term = params
-        .get("q")
-        .map(|value| value.trim())
-        .filter(|value| search_query_is_valid(value))
-        .ok_or(StatusCode::BAD_REQUEST)?;
-
-    let users = query_as::<_, UserProfile>(
-        "SELECT u.id, u.username, u.bio, u.avatar_url,
-                CAST(COALESCE(post_counts.posts_count, 0) AS SIGNED) AS posts_count,
-                u.created_at
-         FROM users u
-         LEFT JOIN (
-             SELECT user_id, COUNT(*) AS posts_count
-             FROM posts
-             GROUP BY user_id
-         ) post_counts ON post_counts.user_id = u.id
-         WHERE INSTR(LOWER(u.username), LOWER(?)) > 0
-           AND NOT EXISTS(
-               SELECT 1 FROM user_blocks block_pair
-               WHERE (block_pair.blocker_id = ? AND block_pair.blocked_id = u.id)
-                  OR (block_pair.blocker_id = u.id AND block_pair.blocked_id = ?)
-           )
-           AND NOT EXISTS(
-               SELECT 1 FROM user_mutes mute_pair
-               WHERE mute_pair.muter_id = ? AND mute_pair.muted_id = u.id
-           )
-         ORDER BY u.username ASC
-         LIMIT 12",
-    )
-    .bind(search_term)
-    .bind(&current_user_id)
-    .bind(&current_user_id)
-    .bind(&current_user_id)
-    .fetch_all(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let post_rows = query_as::<_, PostFeedRow>(
-        "SELECT p.id, p.content, p.image_url, p.image_alt, p.content_warning, p.likes_count, p.comments_count, p.created_at,
-                u.id AS user_id, u.username, u.bio, u.avatar_url,
-                post_counts.posts_count AS user_posts_count,
-                u.created_at AS user_created_at,
-                (current_like.id IS NOT NULL) AS is_liked,
-                (current_save.user_id IS NOT NULL) AS is_saved,
-                EXISTS(SELECT 1 FROM profile_pins pin WHERE pin.user_id = p.user_id AND pin.post_id = p.id) AS is_pinned
-         FROM posts p
-         INNER JOIN users u ON u.id = p.user_id
-         INNER JOIN (
-             SELECT user_id, COUNT(*) AS posts_count
-             FROM posts
-             GROUP BY user_id
-         ) post_counts ON post_counts.user_id = p.user_id
-         LEFT JOIN likes current_like
-           ON current_like.post_id = p.id AND current_like.user_id = ?
-         LEFT JOIN saved_posts current_save
-           ON current_save.post_id = p.id AND current_save.user_id = ?
-         WHERE INSTR(LOWER(p.content), LOWER(?)) > 0
-           AND NOT EXISTS(
-               SELECT 1 FROM user_blocks block_pair
-               WHERE (block_pair.blocker_id = ? AND block_pair.blocked_id = p.user_id)
-                  OR (block_pair.blocker_id = p.user_id AND block_pair.blocked_id = ?)
-           )
-           AND NOT EXISTS(
-               SELECT 1 FROM user_mutes mute_pair
-               WHERE mute_pair.muter_id = ? AND mute_pair.muted_id = p.user_id
-           )
-           AND NOT EXISTS(
-               SELECT 1 FROM hidden_posts hidden
-               WHERE hidden.user_id = ? AND hidden.post_id = p.id
-           )
-           AND (
-               u.is_private = 0
-               OR p.user_id = ?
-               OR EXISTS(
-                   SELECT 1 FROM follows private_follow
-                   WHERE private_follow.follower_id = ?
-                     AND private_follow.followed_id = p.user_id
-               )
-           )
-         ORDER BY p.created_at DESC
-         LIMIT 20",
-    )
-    .bind(&current_user_id)
-    .bind(&current_user_id)
-    .bind(search_term)
-    .bind(&current_user_id)
-    .bind(&current_user_id)
-    .bind(&current_user_id)
-    .bind(&current_user_id)
-    .bind(&current_user_id)
-    .bind(&current_user_id)
-    .fetch_all(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let posts: Vec<PostWithUser> = post_rows
-        .into_iter()
-        .map(post_feed_row_to_response)
-        .collect();
-
-    Ok(Json(json!({
-        "query": search_term,
-        "users": users,
-        "posts": posts
-    })))
 }
 
 pub async fn authorize_post_media(
@@ -4637,6 +3667,9 @@ mod tests {
                 outgoing_follow_requests: 0,
                 notifications: 0,
                 notification_preferences: 0,
+                comment_likes: 0,
+                poll_options: 0,
+                poll_votes: 0,
             },
             posts: vec![],
             comments: vec![],
@@ -4667,12 +3700,17 @@ mod tests {
                 new_followers: true,
                 post_likes: true,
                 post_comments: true,
+                comment_replies: true,
+                mentions: true,
                 updated_at: None,
             },
             settings: ExportSettings {
                 message_policy: "everyone".to_owned(),
                 search_indexing: false,
             },
+            comment_likes: vec![],
+            poll_options: vec![],
+            poll_votes: vec![],
         };
 
         let serialized = serde_json::to_string(&export).unwrap();

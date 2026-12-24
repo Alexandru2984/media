@@ -8,8 +8,8 @@ use axum::{
 use sqlx::MySqlPool;
 
 use crate::{
-    events, handlers, health, media, messages, moderation, notifications, profile_pins,
-    public_pages, safety, saved_collections, security,
+    comments, events, feed, handlers, health, media, messages, moderation, notifications, posts,
+    profile_pins, public_pages, safety, saved_collections, security,
 };
 
 pub fn create_routes(pool: MySqlPool, expected_origin: HeaderValue) -> Router {
@@ -38,6 +38,22 @@ pub fn create_routes(pool: MySqlPool, expected_origin: HeaderValue) -> Router {
         .route("/auth/reset-password", post(handlers::reset_password))
         // User routes
         .route("/users/:id", get(handlers::get_profile))
+        .route(
+            "/users/by-username/:username",
+            get(handlers::get_profile_by_username),
+        )
+        .route("/users/lookup", get(feed::lookup_people))
+        .route("/users/suggestions", get(feed::suggested_people))
+        // Discovery
+        .route("/explore/tags", get(feed::trending_tags))
+        .route("/explore/posts", get(feed::popular_posts))
+        .route(
+            "/posts/:id/reaction",
+            put(posts::react_to_post).delete(posts::remove_reaction),
+        )
+        .route("/posts/:id/poll/vote", post(posts::vote_in_poll))
+        .route("/comments/:id/replies", get(comments::get_replies))
+        .route("/comments/:id/like", post(comments::like_comment))
         .route(
             "/users/:id/follow",
             put(handlers::follow_user).delete(handlers::unfollow_user),
@@ -80,13 +96,13 @@ pub fn create_routes(pool: MySqlPool, expected_origin: HeaderValue) -> Router {
             "/users/verify-email-change",
             post(handlers::verify_email_change),
         )
-        .route("/users/:id/posts", get(handlers::get_user_posts))
+        .route("/users/:id/posts", get(feed::get_user_posts))
         .route("/users/:id/pinned-post", get(profile_pins::get_pin))
         // Post routes
-        .route("/posts", get(handlers::get_posts))
-        .route("/posts", post(handlers::create_post))
-        .route("/feed/following", get(handlers::get_following_feed))
-        .route("/saved-posts", get(handlers::get_saved_posts))
+        .route("/posts", get(feed::get_posts))
+        .route("/posts", post(posts::create_post))
+        .route("/feed/following", get(feed::get_following_feed))
+        .route("/saved-posts", get(feed::get_saved_posts))
         .route(
             "/saved-collections",
             get(saved_collections::list).post(saved_collections::create),
@@ -106,11 +122,11 @@ pub fn create_routes(pool: MySqlPool, expected_origin: HeaderValue) -> Router {
         )
         .route(
             "/posts/:id",
-            get(handlers::get_post)
-                .put(handlers::update_post)
+            get(feed::get_post)
+                .put(posts::update_post)
                 .delete(handlers::delete_post),
         )
-        .route("/posts/:id/like", post(handlers::like_post))
+        .route("/posts/:id/like", post(posts::like_post))
         .route(
             "/posts/:id/pin",
             put(profile_pins::pin).delete(profile_pins::unpin),
@@ -170,10 +186,10 @@ pub fn create_routes(pool: MySqlPool, expected_origin: HeaderValue) -> Router {
             delete(notifications::delete_notification),
         )
         // Comment routes
-        .route("/posts/:id/comments", get(handlers::get_comments))
-        .route("/posts/:id/comments", post(handlers::create_comment))
-        .route("/comments/:id", put(handlers::update_comment))
-        .route("/comments/:id", delete(handlers::delete_comment))
+        .route("/posts/:id/comments", get(comments::get_comments))
+        .route("/posts/:id/comments", post(comments::create_comment))
+        .route("/comments/:id", put(comments::update_comment))
+        .route("/comments/:id", delete(comments::delete_comment))
         // Message routes
         .route(
             "/messages",
@@ -189,7 +205,7 @@ pub fn create_routes(pool: MySqlPool, expected_origin: HeaderValue) -> Router {
         // Content-free live hints; clients re-read authorized endpoints.
         .route("/events", get(events::stream))
         // Discovery routes
-        .route("/search", get(handlers::search))
+        .route("/search", get(feed::search))
         // Nginx exposes this only as an internal auth subrequest for post media.
         .route("/media/post-access", get(handlers::authorize_post_media))
         .with_state(pool.clone())

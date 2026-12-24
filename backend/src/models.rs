@@ -40,8 +40,10 @@ pub struct Post {
     pub content_warning: Option<String>,
     pub likes_count: i64,
     pub comments_count: i64,
+    pub quoted_post_id: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub edited_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -50,6 +52,14 @@ pub struct CreatePost {
     pub image_url: Option<String>,
     pub image_alt: Option<String>,
     pub content_warning: Option<String>,
+    pub quoted_post_id: Option<String>,
+    pub poll: Option<CreatePoll>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CreatePoll {
+    pub options: Vec<String>,
+    pub duration_hours: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize, sqlx::FromRow)]
@@ -57,14 +67,18 @@ pub struct Comment {
     pub id: String,
     pub post_id: String,
     pub user_id: String,
+    pub parent_id: Option<String>,
     pub content: String,
+    pub likes_count: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    pub edited_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CreateComment {
     pub content: String,
+    pub parent_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -153,6 +167,7 @@ pub struct MessageWithUser {
 pub struct UserProfile {
     pub id: String,
     pub username: String,
+    pub display_name: Option<String>,
     pub bio: Option<String>,
     pub avatar_url: Option<String>,
     pub posts_count: i64,
@@ -217,8 +232,51 @@ pub struct PostWithUser {
     pub likes_count: i64,
     pub comments_count: i64,
     pub created_at: DateTime<Utc>,
+    pub edited_at: Option<DateTime<Utc>>,
     pub user: UserProfile,
+    pub my_reaction: Option<String>,
+    pub reactions: Vec<ReactionCount>,
+    pub poll: Option<Poll>,
+    pub quoted: Option<QuotedPost>,
+    pub quote_unavailable: bool,
     pub is_liked: bool,
     pub is_saved: bool,
     pub is_pinned: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReactionCount {
+    pub reaction: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct PollOption {
+    pub position: i64,
+    pub label: String,
+    /// Hidden until the viewer votes, the poll closes, or for its author.
+    pub votes: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Poll {
+    pub ends_at: DateTime<Utc>,
+    pub is_closed: bool,
+    pub total_votes: i64,
+    pub my_vote: Option<i64>,
+    pub options: Vec<PollOption>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct QuotedPost {
+    pub id: String,
+    pub content: String,
+    pub image_url: Option<String>,
+    pub image_alt: Option<String>,
+    pub content_warning: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub user_id: String,
+    pub username: String,
+    pub display_name: Option<String>,
+    pub avatar_url: Option<String>,
 }

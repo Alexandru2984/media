@@ -42,7 +42,10 @@ impl<'a> InboxFilter<'a> {
         let status = params.get("status").map(String::as_str).unwrap_or("all");
         let category = params.get("category").map(String::as_str).unwrap_or("all");
         if !matches!(status, "all" | "unread" | "read")
-            || !matches!(category, "all" | "follows" | "likes" | "comments")
+            || !matches!(
+                category,
+                "all" | "follows" | "likes" | "comments" | "mentions"
+            )
         {
             return Err(StatusCode::BAD_REQUEST);
         }
@@ -64,10 +67,13 @@ impl<'a> InboxFilter<'a> {
                 query.push(" AND n.kind IN ('follow_request', 'follow_accepted', 'new_follower')");
             }
             "likes" => {
-                query.push(" AND n.kind = 'post_like'");
+                query.push(" AND n.kind IN ('post_like', 'comment_like')");
             }
             "comments" => {
-                query.push(" AND n.kind = 'post_comment'");
+                query.push(" AND n.kind IN ('post_comment', 'comment_reply')");
+            }
+            "mentions" => {
+                query.push(" AND n.kind IN ('mention', 'post_quote')");
             }
             _ => {}
         }
@@ -81,6 +87,37 @@ pub(crate) enum NotificationKind {
     NewFollower,
     PostLike,
     PostComment,
+    PostQuote,
+    CommentReply,
+    CommentLike,
+    Mention,
+}
+
+/// What a notification points at; it also decides which repeats are merged.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Subject<'a> {
+    Account,
+    Post(&'a str),
+    Comment {
+        post_id: &'a str,
+        comment_id: &'a str,
+    },
+}
+
+impl<'a> Subject<'a> {
+    fn post_id(self) -> Option<&'a str> {
+        match self {
+            Self::Account => None,
+            Self::Post(post_id) | Self::Comment { post_id, .. } => Some(post_id),
+        }
+    }
+
+    fn comment_id(self) -> Option<&'a str> {
+        match self {
+            Self::Comment { comment_id, .. } => Some(comment_id),
+            Self::Account | Self::Post(_) => None,
+        }
+    }
 }
 
 impl NotificationKind {
@@ -91,11 +128,24 @@ impl NotificationKind {
             Self::NewFollower => "new_follower",
             Self::PostLike => "post_like",
             Self::PostComment => "post_comment",
+            Self::PostQuote => "post_quote",
+            Self::CommentReply => "comment_reply",
+            Self::CommentLike => "comment_like",
+            Self::Mention => "mention",
         }
     }
 
-    fn requires_post(self) -> bool {
-        matches!(self, Self::PostLike | Self::PostComment)
+    fn accepts(self, subject: Subject) -> bool {
+        match self {
+            Self::FollowRequest | Self::FollowAccepted | Self::NewFollower => {
+                matches!(subject, Subject::Account)
+            }
+            Self::PostLike | Self::PostComment | Self::PostQuote => {
+                matches!(subject, Subject::Post(_))
+            }
+            Self::CommentReply | Self::CommentLike => matches!(subject, Subject::Comment { .. }),
+            Self::Mention => !matches!(subject, Subject::Account),
+        }
     }
 }
 
@@ -107,6 +157,11 @@ pub(crate) struct NotificationPreferences {
     new_followers: bool,
     post_likes: bool,
     post_comments: bool,
+    // Absent in requests from clients that predate these switches.
+    #[serde(default)]
+    comment_replies: Option<bool>,
+    #[serde(default)]
+    mentions: Option<bool>,
 }
 
 impl Default for NotificationPreferences {
@@ -117,6 +172,8 @@ impl Default for NotificationPreferences {
             new_followers: true,
             post_likes: true,
             post_comments: true,
+            comment_replies: Some(true),
+            mentions: Some(true),
         }
     }
 }
@@ -127,8 +184,12 @@ impl NotificationPreferences {
             NotificationKind::FollowRequest => self.follow_requests,
             NotificationKind::FollowAccepted => self.follow_acceptances,
             NotificationKind::NewFollower => self.new_followers,
-            NotificationKind::PostLike => self.post_likes,
+            NotificationKind::PostLike | NotificationKind::CommentLike => self.post_likes,
             NotificationKind::PostComment => self.post_comments,
+            NotificationKind::CommentReply => self.comment_replies.unwrap_or(true),
+            NotificationKind::Mention | NotificationKind::PostQuote => {
+                self.mentions.unwrap_or(true)
+            }
         }
     }
 }
@@ -143,7 +204,9 @@ async fn effective_notification_preferences(
             COALESCE(preference.notify_follow_acceptances, TRUE) AS follow_acceptances,
             COALESCE(preference.notify_new_followers, TRUE) AS new_followers,
             COALESCE(preference.notify_post_likes, TRUE) AS post_likes,
-            COALESCE(preference.notify_post_comments, TRUE) AS post_comments
+            COALESCE(preference.notify_post_comments, TRUE) AS post_comments,
+            COALESCE(preference.notify_comment_replies, TRUE) AS comment_replies,
+            COALESCE(preference.notify_mentions, TRUE) AS mentions
          FROM users recipient_user
          LEFT JOIN notification_preferences preference
             ON preference.user_id = recipient_user.id
@@ -162,14 +225,14 @@ async fn effective_notification_preferences(
 fn notification_event_key(
     kind: NotificationKind,
     actor_id: &str,
-    post_id: Option<&str>,
+    subject: Subject,
 ) -> Result<String, StatusCode> {
-    if kind.requires_post() != post_id.is_some() {
+    if !kind.accepts(subject) {
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }
 
-    Ok(match post_id {
-        Some(post_id) => format!("{}:{actor_id}:{post_id}", kind.as_str()),
+    Ok(match subject.comment_id().or(subject.post_id()) {
+        Some(target) => format!("{}:{actor_id}:{target}", kind.as_str()),
         None => format!("{}:{actor_id}", kind.as_str()),
     })
 }
@@ -181,7 +244,7 @@ pub(crate) async fn upsert_notification(
     recipient_id: &str,
     actor_id: &str,
     kind: NotificationKind,
-    post_id: Option<&str>,
+    subject: Subject<'_>,
 ) -> Result<(), StatusCode> {
     if recipient_id == actor_id {
         return Ok(());
@@ -209,11 +272,11 @@ pub(crate) async fn upsert_notification(
         return Ok(());
     }
 
-    let event_key = notification_event_key(kind, actor_id, post_id)?;
+    let event_key = notification_event_key(kind, actor_id, subject)?;
     query(
         "INSERT INTO notifications
-            (id, recipient_id, actor_id, kind, post_id, event_key, read_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+            (id, recipient_id, actor_id, kind, post_id, comment_id, event_key, read_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
          ON DUPLICATE KEY UPDATE
             created_at = VALUES(created_at),
             read_at = NULL,
@@ -223,7 +286,8 @@ pub(crate) async fn upsert_notification(
     .bind(recipient_id)
     .bind(actor_id)
     .bind(kind.as_str())
-    .bind(post_id)
+    .bind(subject.post_id())
+    .bind(subject.comment_id())
     .bind(event_key)
     .bind(Utc::now())
     .execute(&mut **transaction)
@@ -267,9 +331,9 @@ pub(crate) async fn delete_notification_event(
     recipient_id: &str,
     actor_id: &str,
     kind: NotificationKind,
-    post_id: Option<&str>,
+    subject: Subject<'_>,
 ) -> Result<(), StatusCode> {
-    let event_key = notification_event_key(kind, actor_id, post_id)?;
+    let event_key = notification_event_key(kind, actor_id, subject)?;
     query("DELETE FROM notifications WHERE recipient_id = ? AND event_key = ?")
         .bind(recipient_id)
         .bind(event_key)
@@ -287,10 +351,13 @@ struct NotificationRow {
     id: String,
     kind: String,
     post_id: Option<String>,
+    comment_id: Option<String>,
+    excerpt: Option<String>,
     is_read: bool,
     created_at: DateTime<Utc>,
     actor_id: String,
     actor_username: String,
+    actor_display_name: Option<String>,
     actor_avatar_url: Option<String>,
 }
 
@@ -298,6 +365,7 @@ struct NotificationRow {
 struct NotificationActor {
     id: String,
     username: String,
+    display_name: Option<String>,
     avatar_url: Option<String>,
 }
 
@@ -306,6 +374,9 @@ pub(crate) struct NotificationResponse {
     id: String,
     kind: String,
     post_id: Option<String>,
+    comment_id: Option<String>,
+    /// Start of the comment that caused the notification.
+    excerpt: Option<String>,
     is_read: bool,
     created_at: DateTime<Utc>,
     actor: NotificationActor,
@@ -322,7 +393,9 @@ pub async fn get_notification_preferences(
             COALESCE(preference.notify_follow_acceptances, TRUE) AS follow_acceptances,
             COALESCE(preference.notify_new_followers, TRUE) AS new_followers,
             COALESCE(preference.notify_post_likes, TRUE) AS post_likes,
-            COALESCE(preference.notify_post_comments, TRUE) AS post_comments
+            COALESCE(preference.notify_post_comments, TRUE) AS post_comments,
+            COALESCE(preference.notify_comment_replies, TRUE) AS comment_replies,
+            COALESCE(preference.notify_mentions, TRUE) AS mentions
          FROM users recipient_user
          LEFT JOIN notification_preferences preference
             ON preference.user_id = recipient_user.id
@@ -347,14 +420,17 @@ pub async fn update_notification_preferences(
     query(
         "INSERT INTO notification_preferences
             (user_id, notify_follow_requests, notify_follow_acceptances,
-             notify_new_followers, notify_post_likes, notify_post_comments, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+             notify_new_followers, notify_post_likes, notify_post_comments,
+             notify_comment_replies, notify_mentions, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, COALESCE(?, TRUE), COALESCE(?, TRUE), ?)
          ON DUPLICATE KEY UPDATE
             notify_follow_requests = VALUES(notify_follow_requests),
             notify_follow_acceptances = VALUES(notify_follow_acceptances),
             notify_new_followers = VALUES(notify_new_followers),
             notify_post_likes = VALUES(notify_post_likes),
             notify_post_comments = VALUES(notify_post_comments),
+            notify_comment_replies = COALESCE(?, notify_comment_replies),
+            notify_mentions = COALESCE(?, notify_mentions),
             updated_at = VALUES(updated_at)",
     )
     .bind(&user_id)
@@ -363,14 +439,19 @@ pub async fn update_notification_preferences(
     .bind(payload.new_followers)
     .bind(payload.post_likes)
     .bind(payload.post_comments)
+    .bind(payload.comment_replies)
+    .bind(payload.mentions)
     .bind(Utc::now())
+    .bind(payload.comment_replies)
+    .bind(payload.mentions)
     .execute(&pool)
     .await
     .map_err(|error| {
         tracing::error!(error = %error, "failed to update notification preferences");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
-    Ok(Json(payload))
+    // Re-read: switches unknown to the client keep their stored value.
+    get_notification_preferences(State(pool), headers).await
 }
 
 pub async fn list_notifications(
@@ -388,12 +469,18 @@ pub async fn list_notifications(
 
     let filter = InboxFilter::parse(&params)?;
     let mut statement = QueryBuilder::<MySql>::new(
-        "SELECT n.id, n.kind, n.post_id, (n.read_at IS NOT NULL) AS is_read,
+        "SELECT n.id, n.kind, n.post_id, n.comment_id,
+                CASE WHEN n.kind IN ('comment_reply', 'mention')
+                     THEN LEFT(source.content, 120) END AS excerpt,
+                (n.read_at IS NOT NULL) AS is_read,
                 n.created_at, actor.id AS actor_id,
                 actor.username AS actor_username,
+                details.display_name AS actor_display_name,
                 actor.avatar_url AS actor_avatar_url
          FROM notifications n
          INNER JOIN users actor ON actor.id = n.actor_id
+         LEFT JOIN profile_details details ON details.user_id = actor.id
+         LEFT JOIN comments source ON source.id = n.comment_id
          WHERE n.recipient_id = ",
     );
     statement.push_bind(&user_id).push(VISIBLE_NOTIFICATION);
@@ -418,11 +505,14 @@ pub async fn list_notifications(
                 id: row.id,
                 kind: row.kind,
                 post_id: row.post_id,
+                comment_id: row.comment_id,
+                excerpt: row.excerpt,
                 is_read: row.is_read,
                 created_at: row.created_at,
                 actor: NotificationActor {
                     id: row.actor_id,
                     username: row.actor_username,
+                    display_name: row.actor_display_name,
                     avatar_url: row.actor_avatar_url,
                 },
             })
@@ -542,7 +632,9 @@ pub async fn delete_notification(
 
 #[cfg(test)]
 mod tests {
-    use super::{notification_event_key, InboxFilter, NotificationKind, NotificationPreferences};
+    use super::{
+        notification_event_key, InboxFilter, NotificationKind, NotificationPreferences, Subject,
+    };
     use serde_json::json;
     use std::collections::HashMap;
 
@@ -556,7 +648,7 @@ mod tests {
             }
         );
         for status in ["all", "read", "unread"] {
-            for category in ["all", "follows", "likes", "comments"] {
+            for category in ["all", "follows", "likes", "comments", "mentions"] {
                 let params = HashMap::from([
                     ("status".into(), status.into()),
                     ("category".into(), category.into()),
@@ -576,22 +668,50 @@ mod tests {
 
     #[test]
     fn event_keys_group_repeated_interactions() {
-        assert_eq!(
-            notification_event_key(NotificationKind::FollowRequest, "actor", None).unwrap(),
-            "follow_request:actor"
-        );
-        assert_eq!(
-            notification_event_key(NotificationKind::PostLike, "actor", Some("post")).unwrap(),
-            "post_like:actor:post"
-        );
+        let comment = Subject::Comment {
+            post_id: "post",
+            comment_id: "comment",
+        };
+        for (kind, subject, expected) in [
+            (
+                NotificationKind::FollowRequest,
+                Subject::Account,
+                "follow_request:actor",
+            ),
+            (
+                NotificationKind::PostLike,
+                Subject::Post("post"),
+                "post_like:actor:post",
+            ),
+            (
+                NotificationKind::CommentReply,
+                comment,
+                "comment_reply:actor:comment",
+            ),
+            (
+                NotificationKind::Mention,
+                Subject::Post("post"),
+                "mention:actor:post",
+            ),
+            (NotificationKind::Mention, comment, "mention:actor:comment"),
+        ] {
+            assert_eq!(
+                notification_event_key(kind, "actor", subject).unwrap(),
+                expected
+            );
+        }
     }
 
     #[test]
     fn event_shape_must_match_kind() {
-        assert!(notification_event_key(NotificationKind::PostComment, "actor", None).is_err());
-        assert!(
-            notification_event_key(NotificationKind::NewFollower, "actor", Some("post")).is_err()
-        );
+        for (kind, subject) in [
+            (NotificationKind::PostComment, Subject::Account),
+            (NotificationKind::Mention, Subject::Account),
+            (NotificationKind::CommentLike, Subject::Post("post")),
+            (NotificationKind::NewFollower, Subject::Post("post")),
+        ] {
+            assert!(notification_event_key(kind, "actor", subject).is_err());
+        }
     }
 
     #[test]
@@ -612,7 +732,12 @@ mod tests {
             new_followers: false,
             post_likes: true,
             post_comments: false,
+            comment_replies: Some(true),
+            mentions: Some(false),
         };
+        assert!(preferences.allows(NotificationKind::CommentReply));
+        assert!(!preferences.allows(NotificationKind::Mention));
+        assert!(!preferences.allows(NotificationKind::PostQuote));
         assert!(!preferences.allows(NotificationKind::FollowRequest));
         assert!(preferences.allows(NotificationKind::FollowAccepted));
         assert!(!preferences.allows(NotificationKind::NewFollower));
