@@ -1,6 +1,6 @@
 # Media — delivery plan, updated 2026-12-24
 
-**Ready on `main`, not deployed (2026-12-24).** Messages interface, mentions,
+**Released 2026-12-24.** Messages interface, mentions,
 threads, polls, reactions, quotes, Explore, suggested people, `/u/` addresses,
 live hints, two-factor sign-in, moderation decisions with appeals, opt-in search
 indexing, a rebuilt responsive web app and CI. The

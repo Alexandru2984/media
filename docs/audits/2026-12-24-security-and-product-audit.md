@@ -74,9 +74,12 @@ separate operator decision.
 
 ## Remediation status
 
-All repository findings above are fixed on `main`. **Nothing has been deployed:**
-production still runs the previous release, so MSG-01 and the other findings
-remain live until the [release steps](../../DEPLOYMENT.md) are followed.
+All repository findings above are fixed on `main` and **live since 2026-12-24**,
+release `20261224T195712Z-1d25760`: four migrations after a restore-verified
+backup, API, web app, then the Nginx site. Two temporary members on the public
+address confirmed live messages, posts, poll votes, comments, notifications,
+two-factor sign-in, refusal of a signed-out session and `noindex` by default.
+All temporary accounts were removed and every application table is empty again.
 
 | Check on the remediated revision | Result |
 | --- | --- |
@@ -84,7 +87,7 @@ remain live until the [release steps](../../DEPLOYMENT.md) are followed.
 | Media, identity and export harness, release build | pass, including the migration runner with two pending migrations |
 | Feature harness, release build | pass; 821 checks in 11 isolated databases |
 | Node unit tests, build, size budgets, public pages | pass; 52 tests |
-| Browser journeys against the real API | pass; 10 journeys, 320–1440 px |
+| Browser journeys against the real API | pass; 11 journeys, 320–1440 px |
 | Browser states with synthetic responses | pass; 5 scripts |
 | Tracked Nginx site served locally in front of the demo API | pass; indexing headers, redirects, live stream |
 | `cargo audit`, `npm audit` | no vulnerabilities; one maintenance warning (`chrono`) |
@@ -95,12 +98,16 @@ remain live until the [release steps](../../DEPLOYMENT.md) are followed.
   password recovery cannot be relied on.
 - **DB-01:** the API no longer runs DDL; give it an account without DDL rights and
   keep a separate one for migrations.
-- Set `ACCOUNT_SECRET_KEY` before the release, or two-factor stays unavailable.
+- `ACCOUNT_SECRET_KEY` was generated on the server during the release and is not
+  part of the off-site backup. Keep a copy with the other recovery secrets.
 - Privacy and terms text now describes messages, indexing and moderation, but has
   not had a legal review.
 
 ### Known limits
 
+- The general API limit is 120 requests per minute per address, with a burst of
+  60. A full page load uses 6–7, so several active members behind one shared
+  address can reach it; the affected section then offers a retry.
 - Failed sign-in counts per account are held in memory: a restart clears them,
   and they would not be shared between several API processes.
 - Direct messages are readable by whoever administers the database.
