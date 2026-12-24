@@ -3,7 +3,9 @@ import { createSignal, Show } from 'solid-js';
 import { useAuth } from '../AuthContext';
 import Navbar from '../components/Navbar';
 import PageMeta from '../components/PageMeta';
-import { getPasswordPolicyError } from '../utils/passwords';
+import { errorText } from '../utils/errors';
+import { getPasswordPolicyError, PASSWORD_HINT } from '../utils/passwords';
+import './Auth.css';
 
 export default function Register() {
   const [username, setUsername] = createSignal('');
@@ -30,8 +32,10 @@ export default function Register() {
       await auth.register(username().trim(), email().trim(), password(), bio().trim());
       navigate('/');
     } catch (requestError) {
-      console.error('Registration failed:', requestError);
-      setError('Contul nu a putut fi creat. Emailul sau numele de utilizator poate fi deja folosit.');
+      setError(errorText(requestError, 'Contul nu a putut fi creat. Încearcă din nou.', {
+        400: 'Verifică datele: numele poate fi rezervat, iar parola nu poate conține numele, emailul sau cuvinte comune.',
+        409: 'Emailul sau numele de utilizator este deja folosit.',
+      }));
     } finally {
       setSubmitting(false);
     }
@@ -45,7 +49,7 @@ export default function Register() {
         <div class="auth-layout app-container">
           <section class="auth-intro" aria-labelledby="register-intro-title">
             <div class="eyebrow">Intră în comunitate</div>
-            <h1 id="register-intro-title">Un loc simplu pentru idei bune.</h1>
+            <h2 id="register-intro-title">Un loc simplu pentru idei bune.</h2>
             <p>Creează-ți profilul, publică momentele importante și descoperă ce au de spus oamenii din jurul tău.</p>
           </section>
 
@@ -69,11 +73,17 @@ export default function Register() {
                   value={username()}
                   onInput={(event) => setUsername(event.currentTarget.value)}
                   autocomplete="username"
-                  placeholder="Cum vrei să apari?"
-                  minlength="2"
+                  placeholder="nume.prenume"
+                  autocapitalize="none"
+                  spellcheck={false}
+                  minlength="3"
                   maxlength="32"
+                  pattern="[A-Za-z0-9_.]{3,32}"
+                  title="3–32 de litere fără diacritice, cifre, punct sau liniuță jos"
+                  aria-describedby="register-username-hint"
                   required
                 />
+                <p class="password-hint" id="register-username-hint">3–32 de litere fără diacritice, cifre, „.” sau „_”. Numele afișat îl alegi apoi din profil.</p>
               </div>
 
               <div>
@@ -105,7 +115,7 @@ export default function Register() {
                   maxlength="72"
                   required
                 />
-                <p class="password-hint">Folosește 12–72 de caractere și evită parolele reutilizate.</p>
+                <p class="password-hint">{PASSWORD_HINT}</p>
               </div>
 
               <div>

@@ -5,7 +5,11 @@ import { useAuth } from '../AuthContext';
 import Navbar from '../components/Navbar';
 import PageMeta from '../components/PageMeta';
 import PostCard from '../components/PostCard';
-import { getImageUrl, loginPath, profilePath } from '../utils/urls';
+import Avatar from '../components/Avatar';
+import { errorText } from '../utils/errors';
+import { countLabel, displayName } from '../utils/people';
+import { loginPath, profilePath } from '../utils/urls';
+import './Search.css';
 
 const MAX_SEARCH_LENGTH = 64;
 
@@ -40,8 +44,7 @@ export default function Search() {
       setResults({ users: data.users || [], posts: data.posts || [] });
     } catch (requestError) {
       if (version !== requestVersion || auth.user()?.id !== userId) return;
-      console.error('Search failed:', requestError);
-      setError('Căutarea nu a putut fi finalizată. Încearcă din nou.');
+      setError(errorText(requestError, 'Căutarea nu a putut fi finalizată. Încearcă din nou.'));
     } finally {
       if (version === requestVersion) setLoading(false);
     }
@@ -145,7 +148,7 @@ export default function Search() {
 
         <Show when={!loading() && !error() && loadedQuery()}>
           <div class="search-summary" aria-live="polite">
-            <strong>{totalResults()}</strong> {totalResults() === 1 ? 'rezultat' : 'rezultate'} pentru „{loadedQuery()}”
+            {countLabel(totalResults(), 'rezultat', 'rezultate')} pentru „{loadedQuery()}”
           </div>
           <div class="search-filters topic-switches" role="group" aria-label="Filtrează rezultatele">
             <For each={[{ value: 'all', label: 'Toate', count: totalResults }, { value: 'people', label: 'Oameni', count: () => results().users.length }, { value: 'posts', label: 'Postări', count: () => results().posts.length }]}>{(filter) => (
@@ -172,16 +175,11 @@ export default function Search() {
                   <For each={results().users}>
                     {(user) => (
                       <A href={profilePath(user.id)} class="surface person-result">
-                        <Show
-                          when={user.avatar_url}
-                          fallback={<span class="search-avatar avatar-fallback">{user.username.charAt(0).toUpperCase()}</span>}
-                        >
-                          <img class="search-avatar avatar" src={getImageUrl(user.avatar_url)} alt="" loading="lazy" decoding="async" />
-                        </Show>
+                        <Avatar user={user} class="search-avatar" />
                         <span class="person-result-copy">
-                          <strong>{user.username}</strong>
+                          <strong>{displayName(user)}</strong>
+                          <small>@{user.username} · {countLabel(user.posts_count, 'postare', 'postări')}</small>
                           <span>{user.bio || 'Membru al comunității Media'}</span>
-                          <small>{user.posts_count} {Number(user.posts_count) === 1 ? 'postare' : 'postări'}</small>
                         </span>
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m9 18 6-6-6-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
                       </A>
@@ -199,7 +197,7 @@ export default function Search() {
                 </div>
                 <div class="feed-list">
                   <For each={results().posts}>
-                    {(post) => <PostCard post={post} onDelete={() => performSearch(loadedQuery())} onUpdate={() => performSearch(loadedQuery())} />}
+                    {(post) => <PostCard post={post} onDelete={() => performSearch(loadedQuery())} />}
                   </For>
                 </div>
               </section>

@@ -20,5 +20,7 @@ export function profileDetailsAreValid(details) {
   return Object.entries(PROFILE_DETAIL_LIMITS).every(([key, limit]) => profileLineIsValid(details[key], limit))
     && (details.website_url === '' || (details.website_url.trim() === '' && !controls.test(details.website_url)) || Boolean(publicWebsite(details.website_url)));
 }
-export const profileCoreIsValid = (username, bio) => profileLineIsValid(username, 32) && profileTextLength(username) >= 2
+export const usernameIsValid = (username) => /^[A-Za-z0-9_.]{3,32}$/.test(username);
+/** An unchanged older name stays acceptable, so its owner can edit everything else. */
+export const profileCoreIsValid = (username, bio, currentUsername) => (usernameIsValid(username) || (Boolean(username) && username === currentUsername))
   && profileTextLength(bio) <= 240 && !/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/u.test(bio.trim());

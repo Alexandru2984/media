@@ -1,14 +1,15 @@
 import { A } from '@solidjs/router';
-import { For, Show } from 'solid-js';
+import { For, Match, Switch } from 'solid-js';
 import { tokenizePostText } from '../utils/postText';
-import { withQuery } from '../utils/urls';
+import { userPath, withQuery } from '../utils/urls';
 
 export default function PostText(props) {
   return <For each={tokenizePostText(props.text)}>{(token) => (
-    <Show when={token.query} fallback={token.text}>
-      <Show when={!props.preview} fallback={<span class="post-hashtag">{token.text}</span>}>
-        <A class="post-hashtag" href={withQuery('/search', { q: token.query, type: 'posts' })}>{token.text}</A>
-      </Show>
-    </Show>
+    <Switch fallback={token.text}>
+      <Match when={props.preview && (token.query || token.username || token.href)}><span class="post-hashtag">{token.text}</span></Match>
+      <Match when={token.query}><A class="post-hashtag" href={withQuery('/search', { q: token.query, type: 'posts' })}>{token.text}</A></Match>
+      <Match when={token.username}><A class="post-hashtag" href={userPath(token.username)}>{token.text}</A></Match>
+      <Match when={token.href}><a class="post-hashtag" href={token.href} target="_blank" rel="noopener noreferrer nofollow ugc">{token.text}</a></Match>
+    </Switch>
   )}</For>;
 }

@@ -1,8 +1,12 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createSignal, For, onMount, Show, untrack } from 'solid-js';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
 import { getImageUrl } from '../utils/urls';
-import { getPasswordPolicyError } from '../utils/passwords';
+import { errorText } from '../utils/errors';
+import { getPasswordPolicyError, PASSWORD_HINT, PASSWORD_REJECTED } from '../utils/passwords';
+import Icon from './Icon';
+import TwoFactorPanel from './TwoFactorPanel';
+import './ProfileSettings.css';
 
 const MAX_AVATAR_SIZE = 5 * 1024 * 1024;
 const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
@@ -12,14 +16,34 @@ const DEFAULT_NOTIFICATION_PREFERENCES = Object.freeze({
   new_followers: true,
   post_likes: true,
   post_comments: true,
+  comment_replies: true,
+  mentions: true,
 });
 const NOTIFICATION_PREFERENCE_OPTIONS = Object.freeze([
   { key: 'follow_requests', label: 'Cereri de urmărire', description: 'Când cineva solicită acces la profilul tău privat.' },
   { key: 'follow_acceptances', label: 'Cereri acceptate', description: 'Când o cerere de urmărire trimisă de tine este aprobată.' },
   { key: 'new_followers', label: 'Urmăritori noi', description: 'Când cineva începe să te urmărească direct.' },
-  { key: 'post_likes', label: 'Aprecieri', description: 'Când cineva apreciază una dintre postările tale.' },
+  { key: 'post_likes', label: 'Aprecieri și reacții', description: 'Când cineva apreciază o postare sau un comentariu de-al tău.' },
   { key: 'post_comments', label: 'Comentarii', description: 'Când cineva comentează la una dintre postările tale.' },
+  { key: 'comment_replies', label: 'Răspunsuri', description: 'Când cineva răspunde la un comentariu de-al tău.' },
+  { key: 'mentions', label: 'Mențiuni și citări', description: 'Când cineva te menționează sau îți citează o postare.' },
 ]);
+const SETTINGS_TABS = [
+  { id: 'privacy', icon: 'lock', label: 'Confidențialitate', hint: 'Cine vede și cine scrie' },
+  { id: 'notifications', icon: 'bell', label: 'Notificări', hint: 'Alege ce primești' },
+  { id: 'avatar', icon: 'user', label: 'Avatar', hint: 'Poza profilului' },
+  { id: 'password', icon: 'settings', label: 'Parolă', hint: 'Protecția contului' },
+  { id: 'two-factor', icon: 'shield', label: 'Doi pași', hint: 'Cod la conectare' },
+  { id: 'email', icon: 'mail', label: 'Email', hint: 'Adresa de conectare' },
+  { id: 'sessions', icon: 'eye', label: 'Sesiuni', hint: 'Dispozitive conectate' },
+  { id: 'security', icon: 'text', label: 'Activitate', hint: 'Istoric de securitate' },
+  { id: 'data', icon: 'trash', label: 'Date și cont', hint: 'Export sau ștergere' },
+];
+const MESSAGE_POLICIES = [
+  ['everyone', 'Oricine'],
+  ['following', 'Doar cine urmăresc eu'],
+  ['nobody', 'Nimeni'],
+];
 const SECURITY_EVENT_COPY = Object.freeze({
   account_created: ['Cont creat', 'Contul și prima sesiune au fost create.'],
   login_succeeded: ['Autentificare reușită', 'O sesiune nouă a fost deschisă.'],
@@ -32,6 +56,11 @@ const SECURITY_EVENT_COPY = Object.freeze({
   email_changed: ['Adresă de email schimbată', 'Noua adresă a fost confirmată și sesiunile vechi au fost închise.'],
   email_verified: ['Adresă de email verificată', 'Adresa contului a fost confirmată.'],
   account_data_exported: ['Date exportate', 'A fost generată o copie a datelor contului.'],
+  login_throttled: ['Conectare blocată temporar', 'Au existat prea multe încercări greșite. Dacă nu ai fost tu, schimbă parola.'],
+  two_factor_enabled: ['Verificare în doi pași activată', 'Celelalte sesiuni au fost închise.'],
+  two_factor_disabled: ['Verificare în doi pași oprită', 'Contul este protejat doar de parolă.'],
+  recovery_code_used: ['Cod de rezervă folosit', 'Un cod de rezervă a fost consumat la verificare.'],
+  recovery_codes_replaced: ['Coduri de rezervă noi', 'Codurile vechi nu mai funcționează.'],
   privacy_changed: ['Confidențialitate schimbată', 'Vizibilitatea profilului și a postărilor a fost actualizată.'],
 });
 
@@ -60,8 +89,11 @@ function normalizedNotificationPreferences(value) {
 
 export default function ProfileSettings(props) {
   const auth = useAuth();
-  const [activeTab, setActiveTab] = createSignal(props.initialTab || 'privacy');
+  const [activeTab, setActiveTab] = createSignal(untrack(() => props.initialTab) || 'privacy');
   const [updatingPrivacy, setUpdatingPrivacy] = createSignal(false);
+  const [messagePolicy, setMessagePolicy] = createSignal(null);
+  const [searchIndexing, setSearchIndexing] = createSignal(null);
+  const [savingAudience, setSavingAudience] = createSignal(false);
   const [avatarFile, setAvatarFile] = createSignal(null);
   const [avatarPreview, setAvatarPreview] = createSignal(null);
   const [uploadingAvatar, setUploadingAvatar] = createSignal(false);
@@ -107,7 +139,6 @@ export default function ProfileSettings(props) {
       setSessions(Array.isArray(data.sessions) ? data.sessions : []);
       setSessionsLoaded(true);
     } catch (requestError) {
-      console.error('Failed to load sessions:', requestError);
       showMessage('error', 'Sesiunile active nu au putut fi încărcate.');
     } finally {
       setLoadingSessions(false);
@@ -123,7 +154,6 @@ export default function ProfileSettings(props) {
       setSecurityEventRetentionDays(Number(data.retention_days) || 90);
       setSecurityEventsLoaded(true);
     } catch (requestError) {
-      console.error('Failed to load security events:', requestError);
       showMessage('error', 'Activitatea de securitate nu a putut fi încărcată.');
     } finally {
       setLoadingSecurityEvents(false);
@@ -138,11 +168,35 @@ export default function ProfileSettings(props) {
       setNotificationPreferences(normalizedNotificationPreferences(data));
       setNotificationPreferencesLoaded(true);
     } catch (requestError) {
-      console.error('Failed to load notification preferences:', requestError);
       setNotificationPreferencesLoaded(false);
       showMessage('error', 'Preferințele de notificare nu au putut fi încărcate.');
     } finally {
       setLoadingNotificationPreferences(false);
+    }
+  };
+
+  const loadAudience = async () => {
+    try {
+      const [policy, indexing] = await Promise.all([api.getMessagePolicy(), api.getSearchIndexing()]);
+      setMessagePolicy(policy.message_policy);
+      setSearchIndexing(Boolean(indexing.search_indexing));
+    } catch (requestError) {
+      showMessage('error', errorText(requestError, 'Setările de audiență nu au putut fi încărcate.'));
+    }
+  };
+  onMount(loadAudience);
+
+  const saveAudience = async (operation, apply) => {
+    if (savingAudience()) return;
+    setSavingAudience(true);
+    try {
+      apply(await operation());
+      showMessage('success', 'Setarea a fost salvată.');
+    } catch (requestError) {
+      showMessage('error', errorText(requestError, 'Setarea nu a putut fi salvată.'));
+      void loadAudience();
+    } finally {
+      setSavingAudience(false);
     }
   };
 
@@ -165,7 +219,6 @@ export default function ProfileSettings(props) {
       setNotificationPreferences(normalizedNotificationPreferences(saved));
       showMessage('success', 'Preferințele de notificare au fost salvate.');
     } catch (requestError) {
-      console.error('Failed to update notification preferences:', requestError);
       showMessage('error', 'Preferințele nu au putut fi salvate. Încearcă din nou.');
     } finally {
       setSavingNotificationPreferences(false);
@@ -183,7 +236,6 @@ export default function ProfileSettings(props) {
       setSecurityEventsLoaded(false);
       showMessage('success', 'Sesiunea a fost închisă.');
     } catch (requestError) {
-      console.error('Failed to revoke session:', requestError);
       showMessage('error', 'Sesiunea nu a putut fi închisă. Reîncarcă lista și încearcă din nou.');
     } finally {
       setRevokingSession('');
@@ -202,7 +254,6 @@ export default function ProfileSettings(props) {
       setSecurityEventsLoaded(false);
       showMessage('success', revoked === 1 ? 'Cealaltă sesiune a fost închisă.' : `${revoked} sesiuni au fost închise.`);
     } catch (requestError) {
-      console.error('Failed to revoke other sessions:', requestError);
       showMessage('error', 'Celelalte sesiuni nu au putut fi închise.');
     } finally {
       setRevokingSession('');
@@ -251,7 +302,6 @@ export default function ProfileSettings(props) {
           : `Contul este acum public.${accepted > 0 ? ` ${accepted} cereri au fost acceptate.` : ''}`,
       );
     } catch (requestError) {
-      console.error('Failed to update privacy:', requestError);
       showMessage('error', 'Confidențialitatea contului nu a putut fi actualizată.');
     } finally {
       setUpdatingPrivacy(false);
@@ -272,13 +322,11 @@ export default function ProfileSettings(props) {
     try {
       await api.uploadAvatar(avatarFile());
       clearAvatarSelection();
-      const userData = await api.getCurrentUser();
-      auth.setUser(userData);
+      await auth.refresh();
       await props.onUpdate?.();
       showMessage('success', 'Avatarul a fost actualizat.');
     } catch (requestError) {
-      console.error('Failed to upload avatar:', requestError);
-      showMessage('error', 'Avatarul nu a putut fi încărcat.');
+      showMessage('error', errorText(requestError, 'Avatarul nu a putut fi încărcat.', { 400: 'Imaginea nu poate fi procesată. Încearcă alt fișier JPG, PNG sau WebP.' }));
     } finally {
       setUploadingAvatar(false);
     }
@@ -310,8 +358,7 @@ export default function ProfileSettings(props) {
       setSecurityEventsLoaded(false);
       showMessage('success', 'Parola a fost schimbată.');
     } catch (requestError) {
-      console.error('Failed to change password:', requestError);
-      showMessage('error', 'Parola nu a putut fi schimbată. Verifică parola actuală.');
+      showMessage('error', errorText(requestError, 'Parola nu a putut fi schimbată. Încearcă din nou.', { 400: PASSWORD_REJECTED, 401: 'Parola actuală nu este corectă.' }));
     } finally {
       setChangingPassword(false);
     }
@@ -329,8 +376,7 @@ export default function ProfileSettings(props) {
       setSecurityEventsLoaded(false);
       showMessage('success', 'Am trimis confirmarea la noua adresă. Linkul este valabil 24 de ore.');
     } catch (requestError) {
-      console.error('Failed to change email:', requestError);
-      showMessage('error', 'Adresa nu a putut fi schimbată. Verifică parola și adresa introdusă.');
+      showMessage('error', errorText(requestError, 'Adresa nu a putut fi schimbată. Încearcă din nou.', { 400: 'Adresa introdusă nu este validă.', 401: 'Parola nu este corectă.', 409: 'Adresa nu poate fi folosită.', 503: 'Emailul de confirmare nu a putut fi trimis. Adresa a rămas neschimbată.' }));
     } finally {
       setChangingEmail(false);
     }
@@ -355,10 +401,7 @@ export default function ProfileSettings(props) {
       setSecurityEventsLoaded(false);
       showMessage('success', 'Copia datelor a fost generată și descărcată.');
     } catch (requestError) {
-      console.error('Failed to export account data:', requestError);
-      showMessage('error', requestError.status === 401
-        ? 'Parola introdusă nu este corectă.'
-        : 'Copia datelor nu a putut fi generată. Încearcă din nou.');
+      showMessage('error', errorText(requestError, 'Copia datelor nu a putut fi generată. Încearcă din nou.', { 401: 'Parola introdusă nu este corectă.' }));
     } finally {
       setExportPassword('');
       setExportingData(false);
@@ -380,10 +423,7 @@ export default function ProfileSettings(props) {
       auth.setUser(null);
       window.location.replace('/');
     } catch (requestError) {
-      console.error('Failed to delete account:', requestError);
-      showMessage('error', requestError.status === 401
-        ? 'Parola introdusă nu este corectă.'
-        : 'Contul nu a putut fi șters. Datele au rămas neschimbate; încearcă din nou.');
+      showMessage('error', errorText(requestError, 'Contul nu a putut fi șters. Datele au rămas neschimbate; încearcă din nou.', { 401: 'Parola introdusă nu este corectă.' }));
       setDeletePassword('');
       setDeletingAccount(false);
     }
@@ -401,38 +441,11 @@ export default function ProfileSettings(props) {
 
       <div class="settings-grid">
         <div class="settings-nav surface" role="tablist" aria-label="Categorii de setări">
-          <button type="button" role="tab" aria-selected={activeTab() === 'privacy'} class={activeTab() === 'privacy' ? 'is-active' : ''} onClick={() => selectTab('privacy')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2" stroke="currentColor" stroke-width="1.8" /><path d="M8 10V7a4 4 0 0 1 8 0v3" stroke="currentColor" stroke-width="1.8" /></svg>
-            <span><strong>Confidențialitate</strong><small>Cont public sau privat</small></span>
-          </button>
-          <button type="button" role="tab" aria-selected={activeTab() === 'notifications'} class={activeTab() === 'notifications' ? 'is-active' : ''} onClick={() => selectTab('notifications')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /><path d="M10 21h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
-            <span><strong>Notificări</strong><small>Alege ce primești</small></span>
-          </button>
-          <button type="button" role="tab" aria-selected={activeTab() === 'avatar'} class={activeTab() === 'avatar' ? 'is-active' : ''} onClick={() => selectTab('avatar')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="8" r="4" stroke="currentColor" stroke-width="1.8" /><path d="M4 21a8 8 0 0 1 16 0" stroke="currentColor" stroke-width="1.8" /></svg>
-            <span><strong>Avatar</strong><small>Poza profilului</small></span>
-          </button>
-          <button type="button" role="tab" aria-selected={activeTab() === 'password'} class={activeTab() === 'password' ? 'is-active' : ''} onClick={() => selectTab('password')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2" stroke="currentColor" stroke-width="1.8" /><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
-            <span><strong>Parolă</strong><small>Protecția contului</small></span>
-          </button>
-          <button type="button" role="tab" aria-selected={activeTab() === 'email'} class={activeTab() === 'email' ? 'is-active' : ''} onClick={() => selectTab('email')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" stroke="currentColor" stroke-width="1.8" /><path d="m4 7 8 6 8-6" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /></svg>
-            <span><strong>Email</strong><small>Adresa de conectare</small></span>
-          </button>
-          <button type="button" role="tab" aria-selected={activeTab() === 'sessions'} class={activeTab() === 'sessions' ? 'is-active' : ''} onClick={() => selectTab('sessions')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3 5 6v5c0 4.6 2.9 8.2 7 10 4.1-1.8 7-5.4 7-10V6l-7-3Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /><path d="m9.5 12 1.7 1.7 3.6-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
-            <span><strong>Sesiuni</strong><small>Dispozitive conectate</small></span>
-          </button>
-          <button type="button" role="tab" aria-selected={activeTab() === 'security'} class={`settings-nav-security ${activeTab() === 'security' ? 'is-active' : ''}`} onClick={() => selectTab('security')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 5.5A2.5 2.5 0 0 1 7.5 3h9A2.5 2.5 0 0 1 19 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-9A2.5 2.5 0 0 1 5 18.5v-13Z" stroke="currentColor" stroke-width="1.8" /><path d="M9 8h6m-6 4h6m-6 4h3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
-            <span><strong>Activitate</strong><small>Istoric de securitate</small></span>
-          </button>
-          <button type="button" role="tab" aria-selected={activeTab() === 'data'} class={`settings-nav-data ${activeTab() === 'data' ? 'is-active' : ''}`} onClick={() => selectTab('data')}>
-            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 19h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
-            <span><strong>Date și cont</strong><small>Export sau ștergere</small></span>
-          </button>
+          <For each={SETTINGS_TABS}>{(tab) => (
+            <button type="button" role="tab" aria-selected={activeTab() === tab.id} class={activeTab() === tab.id ? 'is-active' : ''} onClick={() => selectTab(tab.id)}>
+              <Icon name={tab.icon} size={19} /><span><strong>{tab.label}</strong><small>{tab.hint}</small></span>
+            </button>
+          )}</For>
         </div>
 
         <div class="surface settings-panel">
@@ -475,6 +488,20 @@ export default function ProfileSettings(props) {
                   <Show when={Number(props.profile?.pending_follow_requests_count || 0) > 0}>
                     <a href="/cereri" class="btn btn-secondary">Administrează cererile</a>
                   </Show>
+                </div>
+              </Show>
+
+              <Show when={messagePolicy() !== null}>
+                <div class="setting-row">
+                  <div><label for="message-policy"><strong>Cine îți poate trimite mesaje</strong></label><p>Conversațiile existente rămân. Blocarea oprește mesajele oricând.</p></div>
+                  <select id="message-policy" class="input" value={messagePolicy()} disabled={savingAudience()} onChange={(event) => { const value = event.currentTarget.value; void saveAudience(() => api.updateMessagePolicy(value), (result) => setMessagePolicy(result.message_policy)); }}>
+                    <For each={MESSAGE_POLICIES}>{([value, label]) => <option value={value}>{label}</option>}</For>
+                  </select>
+                </div>
+                <div class="setting-row">
+                  <div><strong>Apari în motoarele de căutare</strong><p>{props.profile?.is_private ? 'Contul privat nu este indexat niciodată.' : 'Permite Google și altor motoare să afișeze profilul și postările tale publice. Este oprit implicit.'}</p></div>
+                  <button type="button" class={`privacy-switch ${searchIndexing() ? 'is-active' : ''}`} role="switch" aria-checked={searchIndexing()} aria-label="Permite indexarea în motoarele de căutare" disabled={savingAudience() || props.profile?.is_private}
+                    onClick={() => saveAudience(() => api.updateSearchIndexing(!searchIndexing()), (result) => setSearchIndexing(Boolean(result.search_indexing)))}><span /></button>
                 </div>
               </Show>
             </div>
@@ -558,7 +585,7 @@ export default function ProfileSettings(props) {
           <Show when={activeTab() === 'password'}>
             <div class="settings-section">
               <h3>Schimbă parola</h3>
-              <p class="settings-description">Alege o parolă unică, de 12–72 de caractere.</p>
+              <p class="settings-description">{PASSWORD_HINT}</p>
               <form class="settings-form" onSubmit={handlePasswordChange}>
                 <div>
                   <label class="field-label" for="current-password">Parola actuală</label>
@@ -576,6 +603,8 @@ export default function ProfileSettings(props) {
               </form>
             </div>
           </Show>
+
+          <Show when={activeTab() === 'two-factor'}><TwoFactorPanel onChange={() => { setSecurityEventsLoaded(false); setSessionsLoaded(false); }} /></Show>
 
           <Show when={activeTab() === 'email'}>
             <div class="settings-section">

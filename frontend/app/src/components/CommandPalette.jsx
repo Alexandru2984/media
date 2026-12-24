@@ -4,6 +4,7 @@ import { Portal } from 'solid-js/web';
 import { useAuth } from '../AuthContext';
 import { requestComposerFocus } from '../utils/composerFocus';
 import { useTheme } from '../ThemeContext';
+import './CommandPalette.css';
 import {
   buildCommandPaletteCommands,
   filterCommandPaletteCommands,
@@ -15,6 +16,8 @@ const OPEN_EVENT = 'media:command-palette:open';
 function CommandIcon(props) {
   const icons = {
     home: <path d="m3 11 9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9Z" />,
+    explore: <><circle cx="12" cy="12" r="9" /><path d="m15.5 8.5-2 5-5 2 2-5 5-2Z" /></>,
+    messages: <><rect x="3" y="5" width="18" height="14" rx="2.5" /><path d="m4 7 8 6 8-6" /></>,
     search: <><circle cx="11" cy="11" r="7" /><path d="m16.5 16.5 4 4" /></>,
     compose: <><path d="M12 5v14M5 12h14" /><rect x="3" y="3" width="18" height="18" rx="5" /></>,
     notifications: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9Z" /><path d="M9.8 21h4.4" /></>,
@@ -39,7 +42,7 @@ function CommandIcon(props) {
   );
 }
 
-export default function CommandPalette() {
+export default function CommandPalette(props) {
   const auth = useAuth();
   const { toggleTheme } = useTheme();
   const navigate = useNavigate();
@@ -174,6 +177,8 @@ export default function CommandPalette() {
 
     window.addEventListener(OPEN_EVENT, handleOpenEvent);
     window.addEventListener('keydown', handleGlobalKeyDown);
+    props.onReady?.();
+    if (props.openAtStart) showPalette();
     onCleanup(() => {
       window.removeEventListener(OPEN_EVENT, handleOpenEvent);
       window.removeEventListener('keydown', handleGlobalKeyDown);

@@ -138,8 +138,8 @@ const statusButton = (page, name) => page.getByRole('group', { name: 'Starea not
    });
    await page.goto(origin + '/notificari'); await eventually(() => calls >= 1);
    await page.evaluate(() => dispatchEvent(new CustomEvent('media:notifications-changed')));
-   await eventually(async () => (await page.locator('.notification-nav-badge').first().textContent()) === '2'); await pause(850);
-   assert.equal(await page.locator('.notification-nav-badge').first().textContent(), '2');
+   await eventually(async () => (await page.locator('.nav-badge').first().textContent()) === '2'); await pause(850);
+   assert.equal(await page.locator('.nav-badge').first().textContent(), '2');
    console.log('notification badge: older responses cannot overwrite a later count'); await context.close();
   }
   {
@@ -159,13 +159,15 @@ const statusButton = (page, name) => page.getByRole('group', { name: 'Starea not
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
    });
    await page.goto(origin + '/notificari'); await started;
-   await page.getByRole('button', { name: 'Deconectare', exact: true }).click();
+   await page.getByRole('button', { name: 'Contul meu', exact: true }).click();
+   await page.getByRole('menuitem', { name: 'Deconectare', exact: true }).click();
+   await page.waitForFunction(() => location.pathname === '/');
    await page.evaluate(() => { history.pushState({}, '', '/login?next=/notificari'); dispatchEvent(new PopStateEvent('popstate')); });
    await page.locator('#login-email').fill('b@example.invalid'); await page.locator('#login-password').fill('Fixture password 2026!');
    await page.getByRole('button', { name: 'Intră în cont', exact: true }).click();
    await page.getByText('VisibleInboxB', { exact: true }).waitFor(); await pause(1800);
    assert.equal(await page.getByText('PrivateInboxA', { exact: true }).count(), 0);
-   assert.equal(await page.locator('.notification-nav-badge').first().textContent(), '1');
+   assert.equal(await page.locator('.nav-badge').first().textContent(), '1');
    console.log('notification viewer race: prior account rows and badge discarded after logout/login'); await context.close();
   }
  } finally { await browser.close(); }

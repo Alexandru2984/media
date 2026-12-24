@@ -1,39 +1,54 @@
 import { createSignal, lazy, onCleanup, onMount, Show, Suspense } from 'solid-js';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
-import {
-  POST_DRAFT_MAX_AGE_MS,
-  readPostDraft,
-  removePostDraft,
-  storePostDraft,
-} from '../utils/postDraft';
-import { getImageUrl } from '../utils/urls';
 import { fulfillComposerFocus } from '../utils/composerFocus';
-import { countPostCharacters, POST_CHARACTER_LIMIT, postContentIsValid, postWarningIsValid } from '../utils/postContent';
+import { errorText } from '../utils/errors';
 import { imageAltIsValid } from '../utils/imageAlt';
+import { IMAGE_ACCEPT, postImageError } from '../utils/images';
+import { displayName } from '../utils/people';
+import { emptyPoll, pollPayload } from '../utils/polls';
+import { countPostCharacters, POST_CHARACTER_LIMIT, postContentIsValid, postWarningIsValid } from '../utils/postContent';
+import { POST_DRAFT_MAX_AGE_MS, readPostDraft, removePostDraft, storePostDraft } from '../utils/postDraft';
+import Avatar from './Avatar';
+import { WarningField } from './ContentNotice';
+import Icon from './Icon';
 import ImageAltField from './ImageAltField';
-import { WarningField as ContentWarningField } from './ContentNotice';
+import MentionField from './MentionField';
+import QuotedPost from './post/QuotedPost';
 
-const MAX_CONTENT_LENGTH = POST_CHARACTER_LIMIT;
 const ComposerPreview = lazy(() => import('./ComposerPreview'));
-const MAX_IMAGE_SIZE = 10 * 1024 * 1024;
-const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const PollFields = lazy(() => import('./post/PollFields'));
 
+const DRAFT_COPY = {
+  saved: 'Schiță salvată temporar în această filă.',
+  'too-long': 'Schița se salvează din nou când textul și avertismentul respectă limitele afișate.',
+  expired: 'Copia temporară a expirat. Modifică textul pentru a o salva din nou.',
+  'clear-failed': 'Copia temporară nu a putut fi ștearsă. Verifică setările browserului și încearcă din nou.',
+  unavailable: 'Salvarea temporară nu este disponibilă în acest browser.',
+};
+
+/** `quoted` turns this into a quote composer, which keeps no draft. */
 export default function CreatePost(props) {
   const auth = useAuth();
+  const prefix = props.quoted ? 'quote-post' : 'new-post';
+  const keepsDraft = !props.quoted;
   const [content, setContent] = createSignal('');
   const [submitting, setSubmitting] = createSignal(false);
   const [imageFile, setImageFile] = createSignal(null);
   const [imagePreview, setImagePreview] = createSignal(null);
   const [imageAlt, setImageAlt] = createSignal('');
   const [contentWarning, setContentWarning] = createSignal('');
-  let imageReadVersion = 0;
-  onCleanup(() => { imageReadVersion += 1; });
+  const [showWarning, setShowWarning] = createSignal(false);
+  const [poll, setPoll] = createSignal(null);
+  const [focused, setFocused] = createSignal(Boolean(props.quoted));
   const [error, setError] = createSignal('');
   const [recoverableDraft, setRecoverableDraft] = createSignal(null);
   const [draftStatus, setDraftStatus] = createSignal('');
   const [showPreview, setShowPreview] = createSignal(false);
   const contentLength = () => countPostCharacters(content());
+  const locked = () => Boolean(recoverableDraft()) || submitting();
+  const expanded = () => focused() || Boolean(content() || imageFile() || poll() || contentWarning() || recoverableDraft());
+  const ready = () => postContentIsValid(content()) && imageAltIsValid(imageAlt()) && postWarningIsValid(contentWarning()) && (!poll() || Boolean(pollPayload(poll())));
   let fileInput;
   let contentInput;
   let draftExpiryTimer;
@@ -70,7 +85,7 @@ export default function CreatePost(props) {
   };
 
   const persistDraft = (nextContent, warning) => {
-
+    if (!keepsDraft) return;
     if (!nextContent.trim()) {
       const removed = removePostDraft(auth.user()?.id);
       if (removed) clearDraftExpiryTimer();
@@ -87,8 +102,7 @@ export default function CreatePost(props) {
     }
   };
 
-  const handleContentInput = (event) => {
-    const value = event.currentTarget.value;
+  const handleContentInput = (value) => {
     setContent(value);
     persistDraft(value, contentWarning());
   };
@@ -120,75 +134,85 @@ export default function CreatePost(props) {
     focusComposer();
   };
 
+  const releasePreview = () => { if (imagePreview()) URL.revokeObjectURL(imagePreview()); };
+  onCleanup(releasePreview);
+
   const clearImage = () => {
-    imageReadVersion += 1;
+    releasePreview();
     setImageFile(null);
     setImagePreview(null);
     setImageAlt('');
     if (fileInput) fileInput.value = '';
   };
 
-  const handleImageChange = (event) => {
-    const file = event.currentTarget.files?.[0];
-    setError('');
-    if (!file) return;
-
-    if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
-      clearImage();
-      setError('Alege o imagine JPG, PNG sau WebP.');
-      return;
-    }
-    if (file.size > MAX_IMAGE_SIZE) {
-      clearImage();
-      setError('Imaginea depășește limita de 10 MB.');
-      return;
-    }
-
+  const selectImage = (file) => {
+    const problem = postImageError(file);
+    clearImage();
+    setError(problem);
+    if (problem) return;
     setImageFile(file);
-    setImageAlt('');
-    const version = ++imageReadVersion;
-    const reader = new FileReader();
-    reader.onload = () => { if (version === imageReadVersion) setImagePreview(reader.result); };
-    reader.onerror = () => {
-      if (version !== imageReadVersion) return;
-      clearImage();
-      setError('Imaginea nu a putut fi citită.');
-    };
-    reader.readAsDataURL(file);
+    setImagePreview(URL.createObjectURL(file));
   };
+
+  // Pasted or dropped pictures follow the same path as the file button.
+  const takeImageFrom = (event, transfer) => {
+    const file = [...(transfer?.files || [])].find((item) => item.type.startsWith('image/'));
+    if (!file || locked()) return;
+    event.preventDefault();
+    setFocused(true);
+    selectImage(file);
+  };
+
+  const toggleWarning = () => {
+    if (showWarning() || contentWarning()) {
+      setShowWarning(false);
+      if (contentWarning()) handleWarningInput('');
+    } else {
+      setShowWarning(true);
+      window.setTimeout(() => document.getElementById(warningId)?.focus(), 80);
+    }
+  };
+  const warningId = props.quoted ? 'quote-content-warning' : 'post-content-warning';
 
   const handleSubmit = async (event) => {
     event.preventDefault();
-    const postContent = content().trim();
-    if (!postContentIsValid(postContent) || !imageAltIsValid(imageAlt()) || !postWarningIsValid(contentWarning()) || recoverableDraft() || submitting()) return;
+    if (!ready() || locked()) return;
 
     setSubmitting(true);
     setError('');
     try {
-      let imageUrl = null;
-      if (imageFile()) {
-        const result = await api.uploadPostImage(imageFile());
-        imageUrl = result.image_url;
-      }
-
-      await api.createPost(postContent, imageUrl, imageFile() ? imageAlt().trim() : '', contentWarning().trim());
-      const draftRemoved = removePostDraft(auth.user()?.id);
+      const imageUrl = imageFile() ? (await api.uploadPostImage(imageFile())).image_url : null;
+      const created = await api.createPost({
+        content: content().trim(),
+        imageUrl,
+        imageAlt: imageUrl ? imageAlt().trim() : '',
+        contentWarning: contentWarning().trim(),
+        quotedPostId: props.quoted?.id,
+        poll: pollPayload(poll()) || undefined,
+      });
+      const draftRemoved = !keepsDraft || removePostDraft(auth.user()?.id);
       if (draftRemoved) clearDraftExpiryTimer();
       setContent('');
       setContentWarning('');
+      setShowWarning(false);
+      setPoll(null);
       setShowPreview(false);
+      setFocused(Boolean(props.quoted));
       setDraftStatus(draftRemoved ? '' : 'clear-failed');
       clearImage();
-      await props.onPostCreated?.();
+      await props.onPostCreated?.(created);
     } catch (requestError) {
-      console.error('Failed to create post:', requestError);
-      setError('Postarea nu a putut fi publicată. Încearcă din nou.');
+      setError(errorText(requestError, 'Postarea nu a putut fi publicată. Încearcă din nou.', {
+        403: props.quoted ? 'Postarea nu poate fi citată: autorul are cont privat sau contul tău este restricționat.' : 'Contul tău nu poate publica acum. Vezi Centrul de siguranță.',
+        404: 'Postarea citată nu mai este disponibilă.',
+      }));
     } finally {
       setSubmitting(false);
     }
   };
 
   onMount(() => {
+    if (props.quoted) { focusComposer(); return; }
     const draft = readPostDraft(auth.user()?.id);
     setRecoverableDraft(draft);
     if (draft) scheduleDraftExpiry(draft.savedAt);
@@ -198,7 +222,7 @@ export default function CreatePost(props) {
   onCleanup(clearDraftExpiryTimer);
 
   return (
-    <section class="surface composer" aria-label="Creează o postare">
+    <section class={`composer ${props.quoted ? '' : 'surface'}`} aria-label={props.quoted ? 'Scrie o postare cu citat' : 'Creează o postare'}>
       <Show when={recoverableDraft()}>
         <aside class="composer-draft-recovery" aria-labelledby="composer-draft-title">
           <span class="composer-draft-icon" aria-hidden="true">
@@ -215,127 +239,72 @@ export default function CreatePost(props) {
         </aside>
       </Show>
 
-      <form onSubmit={handleSubmit}>
+      <form onSubmit={handleSubmit} onPaste={(event) => takeImageFrom(event, event.clipboardData)} onDragOver={(event) => { if (event.dataTransfer?.types.includes('Files')) event.preventDefault(); }} onDrop={(event) => takeImageFrom(event, event.dataTransfer)}>
         <div class="composer-head">
-          <Show
-            when={auth.user()?.avatar_url}
-            fallback={<span class="avatar-fallback">{auth.user()?.username?.charAt(0).toUpperCase()}</span>}
-          >
-            <img class="avatar" src={getImageUrl(auth.user()?.avatar_url)} alt="" />
-          </Show>
-
+          <Avatar user={auth.user()} />
           <div class="composer-body">
-            <label class="sr-only" for="new-post-content">Conținutul postării</label>
-            <textarea
-              ref={contentInput}
-              id="new-post-content"
+            <MentionField
+              ref={(element) => { contentInput = element; }}
+              id={`${prefix}-content`}
               class="composer-textarea"
+              label="Conținutul postării"
               value={content()}
               onInput={handleContentInput}
+              onFocus={() => setFocused(true)}
               onKeyDown={(event) => {
                 if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.isComposing && !event.repeat) {
                   event.preventDefault();
                   event.currentTarget.form?.requestSubmit();
                 }
               }}
-              aria-keyshortcuts="Control+Enter Meta+Enter"
-              disabled={Boolean(recoverableDraft()) || submitting()}
-              placeholder={`Ce vrei să împărtășești, ${auth.user()?.username || 'azi'}?`}
-              aria-describedby="new-post-count new-post-draft-status new-post-error"
+              shortcuts="Control+Enter Meta+Enter"
+              disabled={locked()}
+              placeholder={props.quoted ? 'Adaugă perspectiva ta…' : `Ce vrei să împărtășești, ${displayName(auth.user()) || 'azi'}?`}
+              describedBy={`${prefix}-count ${prefix}-draft-status ${prefix}-error`}
             />
-
             <Show when={imagePreview()}>
               <div class="composer-preview">
                 <img src={imagePreview()} alt="Previzualizarea imaginii selectate" />
-                <button type="button" class="media-remove" onClick={clearImage} disabled={submitting()} aria-label="Elimină imaginea">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                    <path d="m6 6 12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-                  </svg>
-                </button>
+                <button type="button" class="media-remove" onClick={clearImage} disabled={submitting()} aria-label="Elimină imaginea"><Icon name="close" size={18} /></button>
               </div>
+              <ImageAltField id={`${prefix}-image-alt`} value={imageAlt()} onInput={setImageAlt} disabled={submitting()} />
             </Show>
-            <Show when={imageFile()}>
-              <ImageAltField id="post-image-alt" value={imageAlt()} onInput={setImageAlt} disabled={submitting()} />
-            </Show>
-            <ContentWarningField id="post-content-warning" value={contentWarning()} onInput={handleWarningInput} disabled={Boolean(recoverableDraft()) || submitting()} />
+            <Suspense>
+              <Show when={poll()}><PollFields poll={poll()} onChange={setPoll} disabled={submitting()} /></Show>
+              <Show when={showWarning() || contentWarning()}><WarningField id={warningId} value={contentWarning()} onInput={handleWarningInput} disabled={locked()} open /></Show>
+            </Suspense>
+            <Show when={props.quoted}><QuotedPost post={props.quoted} preview /></Show>
           </div>
         </div>
 
-        <div class="composer-footer">
-          <div class="composer-tools">
-            <input
-              ref={fileInput}
-              class="sr-only"
-              type="file"
-              id="post-image"
-              accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
-              onChange={handleImageChange}
-              disabled={Boolean(recoverableDraft()) || submitting()}
-            />
-            <label class={`media-picker ${recoverableDraft() || submitting() ? 'is-disabled' : ''}`} for="post-image" aria-disabled={Boolean(recoverableDraft()) || submitting()}>
-              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <rect x="3" y="4" width="18" height="16" rx="2" stroke="currentColor" stroke-width="1.8" />
-                <circle cx="8.5" cy="9" r="1.5" stroke="currentColor" stroke-width="1.6" />
-                <path d="m4 17 4.5-4 3.2 3 2.8-2.5L20 18" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
-              </svg>
-              <span>{imageFile() ? 'Schimbă imaginea' : 'Adaugă imagine'}</span>
-            </label>
-            <span id="new-post-count" class={`character-count ${contentLength() > MAX_CONTENT_LENGTH ? 'is-over' : ''}`}>
-              {contentLength()}/{MAX_CONTENT_LENGTH}
-            </span>
+        <Show when={expanded()}>
+          <div class="composer-footer">
+            <div class="composer-tools">
+              <input ref={fileInput} class="sr-only" type="file" id={`${prefix}-image`} accept={IMAGE_ACCEPT} disabled={locked()}
+                onChange={(event) => { const file = event.currentTarget.files?.[0]; if (file) selectImage(file); }} />
+              <label class={`icon-button ${locked() ? 'is-disabled' : ''}`} for={`${prefix}-image`} title={imageFile() ? 'Schimbă imaginea' : 'Adaugă imagine'}><Icon name="image" /><span class="sr-only">{imageFile() ? 'Schimbă imaginea' : 'Adaugă imagine'}</span></label>
+              <button type="button" class={`icon-button ${poll() ? 'is-active' : ''}`} aria-pressed={Boolean(poll())} aria-label="Sondaj" title="Sondaj" disabled={locked()} onClick={() => setPoll(poll() ? null : emptyPoll())}><Icon name="poll" /></button>
+              <button type="button" class={`icon-button ${showWarning() || contentWarning() ? 'is-active' : ''}`} aria-pressed={Boolean(showWarning() || contentWarning())} aria-label="Avertisment de conținut" title="Avertisment de conținut" disabled={locked()} onClick={toggleWarning}><Icon name="warning" /></button>
+              <button type="button" class={`icon-button ${showPreview() ? 'is-active' : ''}`} aria-expanded={showPreview()} aria-controls={`${prefix}-preview`} aria-label={showPreview() ? 'Închide previzualizarea' : 'Previzualizează postarea'} title="Previzualizare"
+                disabled={locked() || (!showPreview() && !content().trim() && !imagePreview())} onClick={() => setShowPreview(!showPreview())}><Icon name="eye" /></button>
+            </div>
+            <span id={`${prefix}-count`} class={`character-count ${contentLength() > POST_CHARACTER_LIMIT ? 'is-over' : ''}`}>{contentLength()}/{POST_CHARACTER_LIMIT}</span>
+            <button type="submit" class="btn btn-primary" disabled={locked() || !ready()} title="Ctrl / ⌘ + Enter">{submitting() ? 'Se publică…' : 'Publică'}</button>
           </div>
+        </Show>
 
-          <button
-            type="submit"
-            class="btn btn-primary"
-            disabled={Boolean(recoverableDraft()) || submitting() || !postContentIsValid(content()) || !imageAltIsValid(imageAlt()) || !postWarningIsValid(contentWarning())}
-          >
-            <Show when={submitting()} fallback="Publică">
-              <svg class="spinner" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-opacity=".25" stroke-width="3" />
-                <path d="M21 12a9 9 0 0 0-9-9" stroke="currentColor" stroke-width="3" stroke-linecap="round" />
-              </svg>
-              Se publică…
-            </Show>
-          </button>
-        </div>
-
-        <div class="composer-preview-tools">
-          <button type="button" class="text-link" aria-expanded={showPreview()} aria-controls="post-publish-preview" disabled={Boolean(recoverableDraft()) || (!showPreview() && !content().trim() && !imagePreview())} onClick={() => setShowPreview(!showPreview())}>
-            {showPreview() ? 'Închide previzualizarea' : 'Previzualizează postarea'}
-          </button>
-          <span>Ctrl / ⌘ + Enter pentru publicare</span>
-        </div>
         <Show when={showPreview()}>
-          <div id="post-publish-preview">
+          <div id={`${prefix}-preview`}>
             <Suspense fallback={<p class="comments-status" role="status">Se încarcă previzualizarea…</p>}>
               <ComposerPreview content={content()} image={imagePreview()} imageAlt={imageAlt()} contentWarning={contentWarning()} user={auth.user()} />
             </Suspense>
           </div>
         </Show>
-
-        <Show when={error()}>
-          <p id="new-post-error" class="composer-message" role="alert">{error()}</p>
-        </Show>
+        <Show when={error()}><p id={`${prefix}-error`} class="composer-message" role="alert">{error()}</p></Show>
         <Show when={draftStatus()}>
-          <p id="new-post-draft-status" class={`composer-draft-status is-${draftStatus()}`} role="status">
-            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <Show
-                when={draftStatus() === 'saved'}
-                fallback={<path d="M12 8v5m0 3.5v.01M10.3 3.9 2.5 17.4A2 2 0 0 0 4.2 20h15.6a2 2 0 0 0 1.7-2.6L13.7 3.9a2 2 0 0 0-3.4 0Z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />}
-              >
-                <path d="m5 12 4 4L19 6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
-              </Show>
-            </svg>
-            <span>
-              {draftStatus() === 'saved'
-                ? (imageFile() ? 'Text salvat temporar; imaginea și descrierea ei nu sunt incluse în schiță.' : 'Schiță salvată temporar în această filă.')
-                : (draftStatus() === 'too-long'
-                  ? 'Schița se salvează din nou când textul și avertismentul respectă limitele afișate.'
-                  : (draftStatus() === 'expired'
-                    ? 'Copia temporară a expirat. Modifică textul pentru a o salva din nou.'
-                    : (draftStatus() === 'clear-failed' ? 'Copia temporară nu a putut fi ștearsă. Verifică setările browserului și încearcă din nou.' : 'Salvarea temporară nu este disponibilă în acest browser.')))}
-            </span>
+          <p id={`${prefix}-draft-status`} class={`composer-draft-status is-${draftStatus()}`} role="status">
+            <Icon name={draftStatus() === 'saved' ? 'check' : 'warning'} size={15} />
+            <span>{draftStatus() === 'saved' && (imageFile() || poll()) ? 'Text salvat temporar; imaginea și sondajul nu sunt incluse în schiță.' : DRAFT_COPY[draftStatus()]}</span>
           </p>
         </Show>
       </form>

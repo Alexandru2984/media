@@ -1,26 +1,19 @@
-import { A, useNavigate } from '@solidjs/router';
+import { A, useNavigate, useSearchParams } from '@solidjs/router';
 import { For, Show, createEffect, createSignal } from 'solid-js';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
 import Navbar from '../components/Navbar';
 import PageMeta from '../components/PageMeta';
-import { getImageUrl, profilePath } from '../utils/urls';
+import Avatar from '../components/Avatar';
+import ModerationNotices from '../components/ModerationNotices';
+import { errorText } from '../utils/errors';
+import { displayName } from '../utils/people';
+import { reasonLabel, targetLabel } from '../utils/reports';
+import { loginPath, profilePath } from '../utils/urls';
+import './Safety.css';
 
 const PAGE_SIZE = 20;
 const dateFormatter = new Intl.DateTimeFormat('ro-RO', { dateStyle: 'medium', timeStyle: 'short' });
-const reasonLabels = {
-  spam: 'Spam sau înșelătorie',
-  harassment: 'Hărțuire sau intimidare',
-  hate: 'Discurs instigator la ură',
-  violence: 'Violență sau amenințări',
-  sexual: 'Conținut sexual',
-  self_harm: 'Autovătămare',
-  impersonation: 'Uzurpare de identitate',
-  privacy: 'Încălcarea vieții private',
-  illegal: 'Activitate ilegală',
-  other: 'Alt motiv',
-};
-const targetLabels = { user: 'Cont', post: 'Postare', comment: 'Comentariu' };
 const statusLabels = {
   open: 'În așteptare',
   reviewing: 'În analiză',
@@ -29,10 +22,14 @@ const statusLabels = {
   withdrawn: 'Retrasă',
 };
 
+const SECTIONS = [['reports', undefined], ['decisions', 'decizii'], ['muted', 'silentiate'], ['hidden', 'ascunse']];
+
 export default function SafetyCenter() {
   const auth = useAuth();
   const navigate = useNavigate();
-  const [activeTab, setActiveTab] = createSignal('reports');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = () => SECTIONS.find(([, section]) => section === searchParams.sectiune)?.[0] || 'reports';
+  const setActiveTab = (tab) => setSearchParams({ sectiune: SECTIONS.find(([id]) => id === tab)[1] });
   const [reports, setReports] = createSignal([]);
   const [mutedUsers, setMutedUsers] = createSignal([]);
   const [hiddenPosts, setHiddenPosts] = createSignal([]);
@@ -61,8 +58,7 @@ export default function SafetyCenter() {
       setMutesMore(muteData.length === PAGE_SIZE);
       setHiddenMore(hiddenData.length === PAGE_SIZE);
     } catch (requestError) {
-      console.error('Failed to load safety center:', requestError);
-      setError('Centrul de siguranță nu a putut fi încărcat. Încearcă din nou.');
+      setError(errorText(requestError, 'Centrul de siguranță nu a putut fi încărcat. Încearcă din nou.'));
     } finally {
       setLoading(false);
     }
@@ -87,8 +83,7 @@ export default function SafetyCenter() {
         setHiddenMore(data.length === PAGE_SIZE);
       }
     } catch (requestError) {
-      console.error('Failed to load more safety records:', requestError);
-      setError('Nu am putut încărca mai multe elemente.');
+      setError(errorText(requestError, 'Nu am putut încărca mai multe elemente.'));
     } finally {
       setLoadingMore(false);
     }
@@ -106,7 +101,6 @@ export default function SafetyCenter() {
           : item
       )));
     } catch (requestError) {
-      console.error('Failed to withdraw report:', requestError);
       if (requestError.status === 404) {
         setReports((current) => current.filter((item) => item.id !== report.id));
       } else if (requestError.status === 409) {
@@ -127,7 +121,6 @@ export default function SafetyCenter() {
       await api.unmuteUser(user.id);
       setMutedUsers((current) => current.filter((item) => item.id !== user.id));
     } catch (requestError) {
-      console.error('Failed to unmute user:', requestError);
       setError('Contul nu a putut fi reactivat.');
     } finally {
       setPendingAction('');
@@ -142,7 +135,6 @@ export default function SafetyCenter() {
       await api.unhidePost(post.post_id);
       setHiddenPosts((current) => current.filter((item) => item.post_id !== post.post_id));
     } catch (requestError) {
-      console.error('Failed to unhide post:', requestError);
       setError('Postarea nu a putut fi reafișată.');
     } finally {
       setPendingAction('');
@@ -150,13 +142,13 @@ export default function SafetyCenter() {
   };
 
   const hasMore = () => (
-    activeTab() === 'reports' ? reportsMore() : (activeTab() === 'muted' ? mutesMore() : hiddenMore())
+    { reports: reportsMore, muted: mutesMore, hidden: hiddenMore }[activeTab()]?.()
   );
 
   createEffect(() => {
     if (auth.loading()) return;
     if (!auth.isAuthenticated()) {
-      navigate('/login');
+      navigate(loginPath(`/siguranta${window.location.search}`), { replace: true });
       return;
     }
     const userId = auth.user()?.id;
@@ -181,7 +173,6 @@ export default function SafetyCenter() {
             <svg width="27" height="27" viewBox="0 0 24 24" fill="none"><path d="M12 3 4.5 6v5.5c0 4.8 3 7.9 7.5 9.5 4.5-1.6 7.5-4.7 7.5-9.5V6L12 3Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /><path d="m8.7 12 2.1 2.1 4.5-4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
           </span>
           <div>
-            <p class="sidebar-eyebrow">Control și confidențialitate</p>
             <h1>Centru de siguranță</h1>
             <p>Gestionează discret ce nu vrei să vezi și raportările trimise de tine.</p>
           </div>
@@ -196,6 +187,9 @@ export default function SafetyCenter() {
           <button type="button" role="tab" aria-selected={activeTab() === 'reports'} class={activeTab() === 'reports' ? 'is-active' : ''} onClick={() => setActiveTab('reports')}>
             Raportări <span>{reports().length}</span>
           </button>
+          <button type="button" role="tab" aria-selected={activeTab() === 'decisions'} class={activeTab() === 'decisions' ? 'is-active' : ''} onClick={() => setActiveTab('decisions')}>
+            Decizii <Show when={auth.user()?.unseen_notices > 0}><span>{auth.user().unseen_notices}</span></Show>
+          </button>
           <button type="button" role="tab" aria-selected={activeTab() === 'muted'} class={activeTab() === 'muted' ? 'is-active' : ''} onClick={() => setActiveTab('muted')}>
             Silențiate <span>{mutedUsers().length}</span>
           </button>
@@ -204,9 +198,10 @@ export default function SafetyCenter() {
           </button>
         </div>
 
-        <Show when={error()}><p class="alert alert-error safety-alert" role="alert">{error()}</p></Show>
+        <Show when={activeTab() === 'decisions' && auth.user()?.id}><ModerationNotices /></Show>
+        <Show when={error() && activeTab() !== 'decisions'}><p class="alert alert-error safety-alert" role="alert">{error()}</p></Show>
         <Show
-          when={!loading()}
+          when={!loading() || activeTab() === 'decisions'}
           fallback={<div class="surface skeleton"><div class="skeleton-lines"><div class="skeleton-line" /><div class="skeleton-line" /><div class="skeleton-line" /></div></div>}
         >
           <Show when={activeTab() === 'reports'}>
@@ -216,9 +211,9 @@ export default function SafetyCenter() {
                   <article class="surface safety-card safety-report-card">
                     <span class="safety-card-icon" aria-hidden="true">!</span>
                     <div class="safety-card-copy">
-                      <p class="safety-card-kicker">{targetLabels[report.target_type] || 'Conținut'} raportat · <span class={`report-status report-status-${report.status}`}>{statusLabels[report.status] || report.status}</span></p>
+                      <p class="safety-card-kicker">{targetLabel(report.target_type)} raportat · <span class={`report-status report-status-${report.status}`}>{statusLabels[report.status] || report.status}</span></p>
                       <h2>{report.target_label || 'Element indisponibil'}</h2>
-                      <p>{reasonLabels[report.reason] || 'Alt motiv'}<Show when={report.details}> · {report.details}</Show></p>
+                      <p>{reasonLabel(report.reason)}<Show when={report.details}> · {report.details}</Show></p>
                       <time datetime={report.created_at}>{dateFormatter.format(new Date(report.created_at))}</time>
                     </div>
                     <Show when={report.status === 'open'}>
@@ -238,13 +233,11 @@ export default function SafetyCenter() {
                 <For each={mutedUsers()}>{(user) => (
                   <article class="surface safety-card">
                     <A href={profilePath(user.id)} class="safety-avatar-link" aria-label={`Deschide profilul ${user.username}`}>
-                      <Show when={user.avatar_url} fallback={<span class="safety-avatar avatar-fallback">{user.username.charAt(0).toUpperCase()}</span>}>
-                        <img class="safety-avatar avatar" src={getImageUrl(user.avatar_url)} alt="" loading="lazy" decoding="async" />
-                      </Show>
+                      <Avatar user={user} class="safety-avatar" />
                     </A>
                     <div class="safety-card-copy">
                       <p class="safety-card-kicker">Cont silențiat</p>
-                      <h2><A href={profilePath(user.id)}>{user.username}</A></h2>
+                      <h2><A href={profilePath(user.id)}>{displayName(user)}</A></h2>
                       <p>{user.bio || 'Conținutul acestui cont este eliminat din fluxurile tale.'}</p>
                       <time datetime={user.muted_at}>Din {dateFormatter.format(new Date(user.muted_at))}</time>
                     </div>
@@ -264,14 +257,12 @@ export default function SafetyCenter() {
                   <article class="surface safety-card">
                     <Show when={post.author} fallback={<span class="safety-avatar avatar-fallback">?</span>}>
                       <A href={profilePath(post.author.id)} class="safety-avatar-link">
-                        <Show when={post.author.avatar_url} fallback={<span class="safety-avatar avatar-fallback">{post.author.username.charAt(0).toUpperCase()}</span>}>
-                          <img class="safety-avatar avatar" src={getImageUrl(post.author.avatar_url)} alt="" loading="lazy" decoding="async" />
-                        </Show>
+                        <Avatar user={post.author} class="safety-avatar" />
                       </A>
                     </Show>
                     <div class="safety-card-copy">
                       <p class="safety-card-kicker">Postare ascunsă</p>
-                      <h2>{post.author?.username || 'Postare indisponibilă'}</h2>
+                      <h2>{displayName(post.author) || 'Postare indisponibilă'}</h2>
                       <p>{post.available ? 'Nu mai apare în fluxuri, căutare sau colecția de postări salvate.' : 'Conținutul nu mai este disponibil pentru acest cont.'}</p>
                       <time datetime={post.hidden_at}>Ascunsă la {dateFormatter.format(new Date(post.hidden_at))}</time>
                     </div>

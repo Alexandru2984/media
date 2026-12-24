@@ -1,42 +1,28 @@
 import { Show, createSignal } from 'solid-js';
 import { api } from '../api';
+import { REPORT_REASONS } from '../utils/reports';
 import Modal from './Modal';
 
-const reasons = [
-  ['spam', 'Spam sau înșelătorie'],
-  ['harassment', 'Hărțuire sau intimidare'],
-  ['hate', 'Discurs instigator la ură'],
-  ['violence', 'Violență sau amenințări'],
-  ['sexual', 'Conținut sexual'],
-  ['self_harm', 'Autovătămare'],
-  ['impersonation', 'Uzurpare de identitate'],
-  ['privacy', 'Încălcarea vieții private'],
-  ['illegal', 'Activitate ilegală'],
-  ['other', 'Alt motiv'],
-];
 
-export default function ReportDialog(props) {
-  const [open, setOpen] = createSignal(false);
+export function ReportModal(props) {
   const [reason, setReason] = createSignal('harassment');
   const [details, setDetails] = createSignal('');
   const [pending, setPending] = createSignal(false);
-  const [reported, setReported] = createSignal(false);
   const [error, setError] = createSignal('');
 
   const close = () => {
-    if (!pending()) setOpen(false);
+    if (!pending()) props.onClose();
   };
 
   const submit = async (event) => {
     event.preventDefault();
-    if (pending() || reported()) return;
+    if (pending()) return;
     setPending(true);
     setError('');
     try {
       await api.createReport(props.targetType, props.targetId, reason(), details().trim());
-      setReported(true);
-      setOpen(false);
       props.onReported?.();
+      props.onClose();
     } catch (requestError) {
       console.error('Failed to submit report:', requestError);
       if (requestError.status === 409) {
@@ -52,31 +38,7 @@ export default function ReportDialog(props) {
   };
 
   return (
-    <>
-      <button
-        type="button"
-        class={props.class || 'btn btn-danger-ghost'}
-        onClick={() => {
-          setError('');
-          setOpen(true);
-        }}
-        disabled={reported()}
-        aria-label={reported() ? 'Raportare trimisă' : (props.ariaLabel || 'Raportează')}
-        title={reported() ? 'Raportare trimisă' : 'Raportează'}
-      >
-        <Show
-          when={!props.compact}
-          fallback={
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M5 21V4m0 1h11l-1.5 3L16 11H5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          }
-        >
-          {reported() ? 'Raportat' : (props.label || 'Raportează')}
-        </Show>
-      </button>
-
-      <Modal open={open()} busy={pending()} onClose={close} labelledBy={`report-title-${props.targetType}-${props.targetId}`}>
+      <Modal open={props.open} busy={pending()} onClose={close} labelledBy={`report-title-${props.targetType}-${props.targetId}`}>
             <div class="report-dialog-head">
               <div>
                 <p class="sidebar-eyebrow">Raportare confidențială</p>
@@ -98,7 +60,7 @@ export default function ReportDialog(props) {
                   onInput={(event) => setReason(event.currentTarget.value)}
                   autofocus
                 >
-                  {reasons.map(([value, label]) => <option value={value}>{label}</option>)}
+                  {REPORT_REASONS.map(([value, label]) => <option value={value}>{label}</option>)}
                 </select>
               </div>
               <div>
@@ -123,6 +85,18 @@ export default function ReportDialog(props) {
               </div>
             </form>
       </Modal>
+  );
+}
+
+export default function ReportDialog(props) {
+  const [open, setOpen] = createSignal(false);
+  const [reported, setReported] = createSignal(false);
+  return (
+    <>
+      <button type="button" class={props.class || 'btn btn-danger-ghost'} onClick={() => setOpen(true)} disabled={reported()} aria-label={reported() ? 'Raportare trimisă' : 'Raportează'}>
+        {reported() ? 'Raportat' : (props.label || 'Raportează')}
+      </button>
+      <ReportModal open={open()} targetType={props.targetType} targetId={props.targetId} subjectLabel={props.subjectLabel} onClose={() => setOpen(false)} onReported={() => setReported(true)} />
     </>
   );
 }

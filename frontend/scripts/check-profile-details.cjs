@@ -2,7 +2,7 @@ const {chromium}=require(process.env.MEDIA_PLAYWRIGHT_MODULE||'playwright');
 const assert=require('node:assert/strict');
 const preview=process.env.MEDIA_PREVIEW_URL||'http://127.0.0.1:18307';
 const owner='11111111-1111-4111-8111-111111111111',visitor='22222222-2222-4222-8222-222222222222';
-const fixtureProfile=async(page,id)=>{await page.goto(preview+'/search');await page.getByRole('button',{name:'Deconectare',exact:true}).waitFor();await page.evaluate(path=>{history.pushState({},'',path);dispatchEvent(new PopStateEvent('popstate'))},'/profile/'+id)};
+const fixtureProfile=async(page,id)=>{await page.goto(preview+'/search');await page.getByRole('button',{name:'Contul meu',exact:true}).waitFor();await page.evaluate(path=>{history.pushState({},'',path);dispatchEvent(new PopStateEvent('popstate'))},'/profile/'+id)};
 const account=id=>({id,username:id===owner?'Mara':'Cititor',role:'user',is_private:true});
 (async()=>{const browser=await chromium.launch({headless:true,executablePath:process.env.MEDIA_CHROMIUM_PATH||undefined,args:['--no-sandbox','--disable-dev-shm-usage']});try{
 for(const theme of ['light','dark'])for(const width of [320,390,768,1440]){

@@ -26,6 +26,16 @@ export function buildCommandPaletteCommands({ authenticated = false, userId = ''
     },
   ];
 
+  commands.push({
+    id: 'explore',
+    title: 'Explorează',
+    description: 'Postări populare și subiecte active',
+    group: 'Navigare',
+    icon: 'explore',
+    path: '/explorare',
+    keywords: ['populare', 'trenduri', 'subiecte', 'descopera'],
+  });
+
   if (authenticated) {
     commands.push(
       {
@@ -45,6 +55,15 @@ export function buildCommandPaletteCommands({ authenticated = false, userId = ''
         icon: 'compose',
         action: 'compose',
         keywords: ['publica', 'scrie', 'postare', 'nou'],
+      },
+      {
+        id: 'messages',
+        title: 'Mesaje',
+        description: 'Deschide conversațiile private',
+        group: 'Cont',
+        icon: 'messages',
+        path: '/mesaje',
+        keywords: ['conversatii', 'chat', 'inbox', 'privat'],
       },
       {
         id: 'notifications',
@@ -67,11 +86,20 @@ export function buildCommandPaletteCommands({ authenticated = false, userId = ''
       {
         id: 'profile',
         title: 'Profilul meu',
-        description: 'Vezi profilul și setările contului',
+        description: 'Vezi profilul și postările tale',
         group: 'Cont',
         icon: 'profile',
         path: profilePath(userId),
-        keywords: ['cont', 'setari', 'securitate', 'avatar'],
+        keywords: ['cont', 'avatar', 'postarile mele'],
+      },
+      {
+        id: 'settings',
+        title: 'Setări',
+        description: 'Confidențialitate, notificări, parolă și verificare în doi pași',
+        group: 'Cont',
+        icon: 'guidelines',
+        path: `${profilePath(userId)}?sectiune=setari`,
+        keywords: ['parola', 'email', 'sesiuni', '2fa', 'preferinte'],
       },
       {
         id: 'follow-requests',

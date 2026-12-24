@@ -5,6 +5,15 @@ const SOCIAL_IMAGE_URL = `${SITE_URL}/og/media-social-preview.png`;
 const DEFAULT_TITLE = 'Media — conversații care contează';
 const DEFAULT_DESCRIPTION = 'Descoperă o comunitate online pentru idei, imagini și conversații autentice. Creează gratuit un profil pe Media.';
 
+// The server decides per author whether a permalink may be indexed. Remember what
+// it said for the address this document was opened at; the client cannot know.
+const served = {
+  path: window.location.pathname,
+  robots: document.head.querySelector('meta[name="robots"]')?.content || '',
+  structuredData: document.head.querySelector('#page-structured-data')?.textContent || '',
+};
+const servedAsIndexable = (path) => path === served.path && served.robots.startsWith('index');
+
 function setMeta(selector, content) {
   const element = document.head.querySelector(selector);
   if (element) element.setAttribute('content', content);
@@ -65,7 +74,8 @@ export default function PageMeta(props) {
     const socialImage = safeSocialImage(props.imageUrl);
     const socialImageAlt = props.imageAlt || DEFAULT_TITLE;
     const openGraphType = props.openGraphType || 'website';
-    const robots = props.noIndex
+    const permalink = props.permalink && servedAsIndexable(canonicalPath);
+    const robots = props.noIndex || (props.permalink && !permalink)
       ? 'noindex, nofollow, noarchive'
       : 'index, follow, max-image-preview:large';
 
@@ -84,9 +94,14 @@ export default function PageMeta(props) {
     setMeta('meta[name="twitter:description"]', description);
     setMeta('meta[name="twitter:image"]', socialImage);
     setMeta('meta[name="twitter:image:alt"]', socialImageAlt);
-    setStructuredData(props.noIndex
-      ? null
-      : buildStructuredData({ title, description, canonicalUrl, schemaType }));
+    if (permalink) {
+      const element = document.head.querySelector('#page-structured-data');
+      if (element) element.textContent = served.structuredData;
+    } else {
+      setStructuredData(props.noIndex || props.permalink
+        ? null
+        : buildStructuredData({ title, description, canonicalUrl, schemaType }));
+    }
   });
 
   onCleanup(() => {

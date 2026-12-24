@@ -1,11 +1,14 @@
-import { A, useNavigate, useParams } from '@solidjs/router';
+import { A, useLocation, useNavigate, useParams } from '@solidjs/router';
 import { createEffect, createSignal, onCleanup, Show } from 'solid-js';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
+import { EmptyState, FeedSkeleton } from '../components/Feed';
+import Icon from '../components/Icon';
 import Navbar from '../components/Navbar';
 import PageMeta from '../components/PageMeta';
 import PostCard from '../components/PostCard';
-import ShareLink from '../components/ShareLink';
+import { errorText } from '../utils/errors';
+import { displayName } from '../utils/people';
 import { getImageUrl, loginPath, postPath } from '../utils/urls';
 
 function postDescription(content, maximumCharacters = 180) {
@@ -16,6 +19,7 @@ function postDescription(content, maximumCharacters = 180) {
 
 export default function PostDetails() {
   const params = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const auth = useAuth();
   const [post, setPost] = createSignal(null);
@@ -36,11 +40,11 @@ export default function PostDetails() {
       if (isCurrent()) setPost(data);
     } catch (requestError) {
       if (!isCurrent()) return;
-      console.error('Failed to load post:', requestError);
       setPost(null);
-      setError(requestError.status === 404
-        ? 'Postarea nu există sau nu este disponibilă pentru contul tău.'
-        : 'Postarea nu a putut fi încărcată. Încearcă din nou.');
+      setError(errorText(requestError, 'Postarea nu a putut fi încărcată. Încearcă din nou.', {
+        400: 'Postarea nu există sau nu este disponibilă pentru contul tău.',
+        404: 'Postarea nu există sau nu este disponibilă pentru contul tău.',
+      }));
     } finally {
       if (isCurrent()) setLoading(false);
     }
@@ -59,73 +63,43 @@ export default function PostDetails() {
   });
 
   onCleanup(() => { requestVersion += 1; });
+  // Notifications link to `#comentariu-<id>`.
+  const highlighted = () => location.hash.match(/^#comentariu-([\w-]{1,64})$/)?.[1];
 
   return (
     <>
       <PageMeta
-        title={post() ? `Postare de ${post().user.username} — Media` : 'Postare — Media'}
+        title={post() ? `${displayName(post().user)} pe Media` : 'Postare — Media'}
         description={post()?.content_warning ? `Avertisment: ${post().content_warning}. Deschide postarea pentru a citi conținutul.` : post() ? postDescription(post().content) : 'Postare distribuită pe Media.'}
         canonicalPath={postPath(params.id)}
         imageUrl={!post()?.content_warning && post()?.image_url ? getImageUrl(post().image_url) : null}
         imageAlt={!post()?.content_warning ? post()?.image_alt : null}
         openGraphType="article"
-        noIndex
+        permalink
       />
       <Navbar />
       <main class="post-detail-page app-container">
         <div class="post-detail-toolbar">
-          <A href="/" class="text-link post-detail-back">
-            <span aria-hidden="true">←</span> Înapoi la flux
-          </A>
-          <Show when={post()}>
-            <ShareLink path={postPath(post().id)} title={`Postare de ${post().user.username} — Media`} />
-          </Show>
+          <A href="/" class="text-link post-detail-back"><Icon name="back" size={18} />Înapoi la flux</A>
         </div>
-
-        <Show
-          when={!loading()}
-          fallback={<div class="surface post-detail-skeleton" aria-busy="true"><div class="skeleton-lines"><div class="skeleton-line" /><div class="skeleton-line" /><div class="skeleton-line" /></div></div>}
-        >
-          <Show
-            when={post()}
-            fallback={
-              <section class="surface state-card post-detail-state" role="alert">
-                <div>
-                  <span class="state-icon" aria-hidden="true">!</span>
-                  <h1>Postare indisponibilă</h1>
-                  <p>{error()}</p>
-                  <div class="post-detail-state-actions">
-                    <button type="button" class="btn btn-primary" onClick={() => loadPost()}>Încearcă din nou</button>
-                    <A href="/" class="btn btn-secondary">Vezi fluxul</A>
-                  </div>
-                </div>
-              </section>
-            }
-          >
-            <section aria-labelledby="post-detail-title">
-              <div class="post-detail-heading">
-                <p class="eyebrow">Postare distribuită</p>
-                <h1 id="post-detail-title">Conversația completă</h1>
-              </div>
-              <PostCard
-                post={post()}
-                onUpdate={() => loadPost()}
-                onDelete={() => navigate('/', { replace: true })}
-                onHiddenChange={() => navigate('/', { replace: true })}
-              />
-            </section>
+        <Show when={!loading()} fallback={<FeedSkeleton label="Se încarcă postarea" />}>
+          <Show when={post()} fallback={
+            <div role="alert"><EmptyState icon="warning" title="Postare indisponibilă" text={error()}>
+              <button type="button" class="btn btn-primary" onClick={() => loadPost()}>Încearcă din nou</button>
+              <A href="/" class="btn btn-secondary">Vezi fluxul</A>
+            </EmptyState></div>
+          }>
+            <h1 class="sr-only">Postare de {displayName(post().user)}</h1>
+            <PostCard post={post()} expanded highlightComment={highlighted()} onUpdate={setPost} onDelete={() => navigate('/', { replace: true })} onHiddenChange={() => navigate('/', { replace: true })} />
+            <Show when={!auth.loading() && !auth.isAuthenticated()}>
+              <aside class="surface post-detail-privacy-note">
+                <div><strong>Ai ceva de spus?</strong><p>Cu un cont gratuit poți răspunde, reacționa și urmări oamenii care te interesează.</p></div>
+                <A href="/register" class="btn btn-primary">Creează un cont</A>
+                <A href={loginPath(postPath(params.id))} class="text-link">Am deja cont</A>
+              </aside>
+            </Show>
           </Show>
         </Show>
-
-        <aside class="surface post-detail-privacy-note">
-          <div>
-            <strong>Vizibilitatea rămâne sub controlul autorului.</strong>
-            <p>Linkul funcționează numai cât timp ai acces la postare. Conturile private, blocările și ștergerea sunt verificate la fiecare deschidere.</p>
-          </div>
-          <Show when={!auth.loading() && !auth.isAuthenticated()}>
-            <A href={loginPath(postPath(params.id))} class="text-link">Conectare</A>
-          </Show>
-        </aside>
       </main>
     </>
   );

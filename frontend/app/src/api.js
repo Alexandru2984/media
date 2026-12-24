@@ -2,7 +2,7 @@ import { requestJson, UPLOAD_REQUEST_TIMEOUT_MS } from './http';
 import { removeLegacyToken } from './storage';
 import { encodePathSegment, withQuery } from './utils/urls';
 
-const API_URL = import.meta.env.VITE_API_URL || '/api';
+export const API_URL = import.meta.env.VITE_API_URL || '/api';
 
 class ApiService {
   constructor() {
@@ -22,10 +22,10 @@ class ApiService {
     });
   }
 
-  async login(email, password) {
+  async login(email, password, code) {
     return this.request('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, password, code }),
     });
   }
 
@@ -35,6 +35,26 @@ class ApiService {
 
   async getCurrentUser() {
     return this.request('/auth/me');
+  }
+
+  async getTwoFactor() {
+    return this.request('/auth/two-factor');
+  }
+
+  async beginTwoFactor(password) {
+    return this.request('/auth/two-factor/setup', { method: 'POST', body: JSON.stringify({ password }) });
+  }
+
+  async enableTwoFactor(code) {
+    return this.request('/auth/two-factor/enable', { method: 'POST', body: JSON.stringify({ code }) });
+  }
+
+  async disableTwoFactor(password, code) {
+    return this.request('/auth/two-factor', { method: 'DELETE', body: JSON.stringify({ password, code }) });
+  }
+
+  async renewRecoveryCodes(password, code) {
+    return this.request('/auth/two-factor/recovery-codes', { method: 'POST', body: JSON.stringify({ password, code }) });
   }
 
   async getSessions() {
@@ -60,6 +80,18 @@ class ApiService {
   // Users
   async getProfile(userId) {
     return this.request(`/users/${encodePathSegment(userId)}`);
+  }
+
+  async getProfileByUsername(username) {
+    return this.request(`/users/by-username/${encodePathSegment(username)}`);
+  }
+
+  async lookupUsers(query, options = {}) {
+    return this.request(withQuery('/users/lookup', { q: query }), options);
+  }
+
+  async getSuggestions() {
+    return this.request('/users/suggestions');
   }
 
   async getProfilePin(userId) {
@@ -142,17 +174,38 @@ class ApiService {
     return this.request(withQuery('/feed/following', { limit, offset }));
   }
 
-  async createPost(content, imageUrl = null, imageAlt = '', contentWarning = '') {
+  async createPost({ content, imageUrl = null, imageAlt = '', contentWarning = '', quotedPostId, poll }) {
     return this.request('/posts', {
       method: 'POST',
-      body: JSON.stringify({ content, image_url: imageUrl, image_alt: imageAlt, content_warning: contentWarning }),
+      body: JSON.stringify({
+        content,
+        image_url: imageUrl,
+        image_alt: imageAlt,
+        content_warning: contentWarning,
+        quoted_post_id: quotedPostId,
+        poll,
+      }),
     });
   }
 
-  async likePost(postId) {
-    return this.request(`/posts/${encodePathSegment(postId)}/like`, {
-      method: 'POST',
-    });
+  async react(postId, reaction) {
+    const path = `/posts/${encodePathSegment(postId)}/reaction`;
+    return reaction
+      ? this.request(path, { method: 'PUT', body: JSON.stringify({ reaction }) })
+      : this.request(path, { method: 'DELETE' });
+  }
+
+  async votePoll(postId, position) {
+    return this.request(`/posts/${encodePathSegment(postId)}/poll/vote`, { method: 'POST', body: JSON.stringify({ position }) });
+  }
+
+  // Public discovery
+  async getTrendingTags() {
+    return this.request('/explore/tags');
+  }
+
+  async getPopularPosts(limit = 10, offset = 0) {
+    return this.request(withQuery('/explore/posts', { limit, offset }));
   }
 
   async savePost(postId) {
@@ -225,10 +278,21 @@ class ApiService {
     });
   }
 
-  async decideModerationReport(reportId, password, decision, note) {
+  async getModerationAppeals(limit = 20, offset = 0) {
+    return this.request(withQuery('/moderation/appeals', { limit, offset }));
+  }
+
+  async decideAppeal(noticeId, password, accept, note) {
+    return this.request(`/moderation/appeals/${encodePathSegment(noticeId)}/decision`, {
+      method: 'PUT',
+      body: JSON.stringify({ password, accept, note }),
+    });
+  }
+
+  async decideModerationReport(reportId, password, decision, note, enforcement) {
     return this.request(`/moderation/reports/${encodePathSegment(reportId)}/decision`, {
       method: 'PUT',
-      body: JSON.stringify({ password, decision, note }),
+      body: JSON.stringify({ password, decision, note, enforcement }),
     });
   }
 
@@ -275,15 +339,23 @@ class ApiService {
   }
 
   // Comments
-  async getComments(postId) {
-    return this.request(`/posts/${encodePathSegment(postId)}/comments`);
+  async getComments(postId, { limit = 20, offset = 0, sort = 'oldest' } = {}) {
+    return this.request(withQuery(`/posts/${encodePathSegment(postId)}/comments`, { limit, offset, sort }));
   }
 
-  async createComment(postId, content) {
+  async getReplies(commentId, limit = 20, offset = 0) {
+    return this.request(withQuery(`/comments/${encodePathSegment(commentId)}/replies`, { limit, offset }));
+  }
+
+  async createComment(postId, content, parentId) {
     return this.request(`/posts/${encodePathSegment(postId)}/comments`, {
       method: 'POST',
-      body: JSON.stringify({ content }),
+      body: JSON.stringify({ content, parent_id: parentId }),
     });
+  }
+
+  async likeComment(commentId) {
+    return this.request(`/comments/${encodePathSegment(commentId)}/like`, { method: 'POST' });
   }
 
   async updateComment(commentId, content) {
@@ -321,12 +393,23 @@ class ApiService {
     });
   }
 
-  async getUserPosts(userId) {
-    return this.request(`/users/${encodePathSegment(userId)}/posts`);
+  async getUserPosts(userId, limit = 10, offset = 0, media = false) {
+    return this.request(withQuery(`/users/${encodePathSegment(userId)}/posts`, { limit, offset, media: media || undefined }));
   }
 
   async search(query, options = {}) {
     return this.request(withQuery('/search', { q: query }), options);
+  }
+
+  async getSearchIndexing() {
+    return this.request('/users/me/search-indexing');
+  }
+
+  async updateSearchIndexing(enabled) {
+    return this.request('/users/me/search-indexing', {
+      method: 'PUT',
+      body: JSON.stringify({ search_indexing: enabled }),
+    });
   }
 
   // Messages
@@ -337,8 +420,37 @@ class ApiService {
     });
   }
 
-  async getMessages(userId) {
-    return this.request(withQuery('/messages', { user_id: userId }));
+  async getConversations() {
+    return this.request('/conversations');
+  }
+
+  async getMessages(userId, { limit = 50, before, after } = {}) {
+    return this.request(withQuery('/messages', { user_id: userId, limit, before, after }));
+  }
+
+  async deleteMessage(messageId) {
+    return this.request(`/messages/${encodePathSegment(messageId)}`, { method: 'DELETE' });
+  }
+
+  async getUnreadMessageCount() {
+    return this.request('/messages/unread-count');
+  }
+
+  async getMessagePolicy() {
+    return this.request('/users/me/message-policy');
+  }
+
+  async updateMessagePolicy(policy) {
+    return this.request('/users/me/message-policy', { method: 'PUT', body: JSON.stringify({ message_policy: policy }) });
+  }
+
+  // Decisions about this account
+  async getNotices() {
+    return this.request('/users/me/notices');
+  }
+
+  async appealNotice(noticeId, text) {
+    return this.request(`/users/me/notices/${encodePathSegment(noticeId)}/appeal`, { method: 'POST', body: JSON.stringify({ text }) });
   }
 
   // Email verification and password reset

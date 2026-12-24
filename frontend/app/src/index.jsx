@@ -4,10 +4,16 @@ import { render } from 'solid-js/web';
 import { Router, Route } from '@solidjs/router';
 import { AuthProvider } from './AuthContext';
 import { ThemeProvider } from './ThemeContext';
-import CommandPalette from './components/CommandPalette';
+import { LiveUpdates } from './LiveUpdates';
 import Home from './pages/Home';
 import './index.css';
+import './social.css';
 
+const CommandPalette = lazy(() => import('./components/CommandPalette'));
+const isPaletteShortcut = (event) => (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k';
+const Explore = lazy(() => import('./pages/Explore'));
+const Messages = lazy(() => import('./pages/Messages'));
+const UserRedirect = lazy(() => import('./pages/UserRedirect'));
 const Login = lazy(() => import('./pages/Login'));
 const Register = lazy(() => import('./pages/Register'));
 const Profile = lazy(() => import('./pages/Profile'));
@@ -93,13 +99,33 @@ function ConnectionStatus() {
   );
 }
 
+// Downloads the palette when it is first asked for, then hands over to it.
+function PaletteLauncher() {
+  const [wanted, setWanted] = createSignal(false);
+  const launch = () => setWanted(true);
+  const shortcut = (event) => {
+    if (event.defaultPrevented || !isPaletteShortcut(event) || event.target?.closest?.('input, textarea, select')) return;
+    event.preventDefault();
+    launch();
+  };
+  const stop = () => {
+    window.removeEventListener('media:command-palette:open', launch);
+    window.removeEventListener('keydown', shortcut);
+  };
+  window.addEventListener('media:command-palette:open', launch);
+  window.addEventListener('keydown', shortcut);
+  onCleanup(stop);
+  return <Show when={wanted()}><Suspense><CommandPalette openAtStart onReady={stop} /></Suspense></Show>;
+}
+
 function RouteRoot(props) {
   return (
     <>
       <a class="skip-link" href="#route-content">Sari la conținut</a>
       <ConnectionStatus />
-      <CommandPalette />
-      <ErrorBoundary fallback={() => <RouteFailure />}>
+      <LiveUpdates />
+      <PaletteLauncher />
+      <ErrorBoundary fallback={(error) => { window.reportError?.(error); return <RouteFailure />; }}>
         <Suspense fallback={<RouteLoading />}>
           <div id="route-content" class="route-content" tabindex="-1">{props.children}</div>
         </Suspense>
@@ -130,6 +156,9 @@ render(
           <Route path="/notificari" component={Notifications} />
           <Route path="/siguranta" component={SafetyCenter} />
           <Route path="/moderare" component={Moderation} />
+          <Route path="/u/:username" component={UserRedirect} />
+          <Route path="/explorare" component={Explore} />
+          <Route path={['/mesaje', '/mesaje/:id']} component={Messages} />
           <Route path="/search" component={Search} />
           <Route path="/salvate" component={SavedPosts} />
           <Route path="/despre" component={About} />

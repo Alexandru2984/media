@@ -5,6 +5,7 @@ import { useAuth } from '../AuthContext';
 import Navbar from '../components/Navbar';
 import PageMeta from '../components/PageMeta';
 import { getImageUrl, profilePath } from '../utils/urls';
+import './Connections.css';
 
 const PAGE_SIZE = 20;
 

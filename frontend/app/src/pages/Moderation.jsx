@@ -5,7 +5,11 @@ import { useAuth } from '../AuthContext';
 import Navbar from '../components/Navbar';
 import PageMeta from '../components/PageMeta';
 import Modal from '../components/Modal';
-import { profilePath } from '../utils/urls';
+import { errorText } from '../utils/errors';
+import { fullDate } from '../utils/dates';
+import { reasonLabel, targetLabel } from '../utils/reports';
+import { loginPath, postPath, profilePath, userPath } from '../utils/urls';
+import './Safety.css';
 
 const PAGE_SIZE = 20;
 const privilegedRoles = ['moderator', 'admin'];
@@ -15,26 +19,19 @@ const tabs = [
   ['reviewing', 'În analiză'],
   ['resolved', 'Rezolvate'],
   ['dismissed', 'Închise'],
+  ['appeals', 'Contestații'],
   ['audit', 'Audit'],
 ];
-const reasonLabels = {
-  spam: 'Spam sau înșelătorie',
-  harassment: 'Hărțuire sau intimidare',
-  hate: 'Discurs instigator la ură',
-  violence: 'Violență sau amenințări',
-  sexual: 'Conținut sexual',
-  self_harm: 'Autovătămare',
-  impersonation: 'Uzurpare de identitate',
-  privacy: 'Încălcarea vieții private',
-  illegal: 'Activitate ilegală',
-  other: 'Alt motiv',
-};
-const targetLabels = { user: 'Cont', post: 'Postare', comment: 'Comentariu' };
 const actionLabels = {
   report_claimed: 'Raportare preluată',
   report_released: 'Raportare eliberată',
   report_resolved: 'Raportare rezolvată',
   report_dismissed: 'Raportare închisă',
+  content_removed: 'Conținut eliminat',
+  user_warned: 'Avertisment trimis',
+  user_suspended: 'Cont suspendat',
+  appeal_accepted: 'Contestație admisă',
+  appeal_rejected: 'Contestație respinsă',
 };
 
 export default function Moderation() {
@@ -54,6 +51,13 @@ export default function Moderation() {
   const [password, setPassword] = createSignal('');
   const [decision, setDecision] = createSignal('resolved');
   const [note, setNote] = createSignal('');
+  const [appeals, setAppeals] = createSignal([]);
+  const [measure, setMeasure] = createSignal('none');
+  const [removeContent, setRemoveContent] = createSignal(false);
+  const [suspendDays, setSuspendDays] = createSignal('7');
+  const [memberMessage, setMemberMessage] = createSignal('');
+  const LISTS = { audit: [auditEvents, setAuditEvents, api.getModerationAudit], roles: [roleEvents, setRoleEvents, api.getModerationRoleAudit], appeals: [appeals, setAppeals, api.getModerationAppeals] };
+  const listFor = (tab) => LISTS[tab] || [reports, setReports, (limit, offset) => api.getModerationReports(tab, limit, offset)];
   const [submitting, setSubmitting] = createSignal(false);
 
   const load = async (append = false) => {
@@ -61,26 +65,13 @@ export default function Moderation() {
     else setLoading(true);
     setError('');
     try {
-      const offset = append
-        ? (activeTab() === 'audit'
-          ? auditEvents().length
-          : (activeTab() === 'roles' ? roleEvents().length : reports().length))
-        : 0;
-      const data = activeTab() === 'audit'
-        ? await api.getModerationAudit(PAGE_SIZE, offset)
-        : (activeTab() === 'roles'
-          ? await api.getModerationRoleAudit(PAGE_SIZE, offset)
-          : await api.getModerationReports(activeTab(), PAGE_SIZE, offset));
-      if (activeTab() === 'audit') {
-        setAuditEvents((current) => (append ? [...current, ...data] : data));
-      } else if (activeTab() === 'roles') {
-        setRoleEvents((current) => (append ? [...current, ...data] : data));
-      } else {
-        setReports((current) => (append ? [...current, ...data] : data));
-      }
+      const tab = activeTab();
+      const [items, setItems, read] = listFor(tab);
+      const data = await read.call(api, PAGE_SIZE, append ? items().length : 0);
+      if (tab !== activeTab()) return;
+      setItems((current) => (append ? [...current, ...data] : data));
       setHasMore(data.length === PAGE_SIZE);
     } catch (requestError) {
-      console.error('Failed to load moderation workspace:', requestError);
       if (requestError.status === 403) {
         navigate('/');
       } else {
@@ -98,6 +89,7 @@ export default function Moderation() {
     setReports([]);
     setAuditEvents([]);
     setRoleEvents([]);
+    setAppeals([]);
     setHasMore(false);
     setSuccess('');
     setLoadedKey('');
@@ -107,6 +99,10 @@ export default function Moderation() {
     setPassword('');
     setDecision('resolved');
     setNote('');
+    setMeasure('none');
+    setRemoveContent(false);
+    setSuspendDays('7');
+    setMemberMessage('');
     setError('');
     setDialog({ type, report });
   };
@@ -122,8 +118,14 @@ export default function Moderation() {
     event.preventDefault();
     const current = dialog();
     if (!current || submitting()) return;
-    if (current.type === 'decision' && !note().trim()) {
+    if (['decision', 'appeal'].includes(current.type) && !note().trim()) {
       setError('Nota internă este obligatorie pentru o decizie.');
+      return;
+    }
+
+    const enforcing = current.type === 'decision' && decision() === 'resolved' && (measure() !== 'none' || removeContent());
+    if (enforcing && !memberMessage().trim()) {
+      setError('Scrie mesajul pe care îl va primi autorul.');
       return;
     }
 
@@ -136,13 +138,15 @@ export default function Moderation() {
       } else if (current.type === 'release') {
         await api.releaseModerationReport(current.report.id, password());
         setSuccess('Raportarea a revenit în coada comună.');
+      } else if (current.type === 'appeal') {
+        await api.decideAppeal(current.report.id, password(), decision() === 'accept', note().trim());
+        setSuccess(decision() === 'accept' ? 'Contestația a fost admisă și restricția a fost ridicată.' : 'Contestația a fost respinsă.');
       } else {
-        await api.decideModerationReport(
-          current.report.id,
-          password(),
-          decision(),
-          note().trim(),
-        );
+        await api.decideModerationReport(current.report.id, password(), decision(), note().trim(), enforcing ? {
+          remove_content: removeContent(),
+          suspend_days: measure() === 'suspend' ? Number(suspendDays()) : undefined,
+          message: memberMessage().trim(),
+        } : undefined);
         setSuccess(decision() === 'resolved'
           ? 'Raportarea a fost marcată drept rezolvată.'
           : 'Raportarea a fost închisă fără acțiune.');
@@ -150,16 +154,12 @@ export default function Moderation() {
       setDialog(null);
       await load(false);
     } catch (requestError) {
-      console.error('Moderation action failed:', requestError);
-      if (requestError.status === 401) {
-        setError('Parola nu este corectă. Acțiunea nu a fost aplicată.');
-      } else if (requestError.status === 403) {
-        setError('Nu ai dreptul să procesezi această raportare sau există un conflict de interese.');
-      } else if (requestError.status === 409) {
-        setError('Starea raportării s-a schimbat. Închide dialogul și reîncarcă lista.');
-      } else {
-        setError('Acțiunea nu a putut fi aplicată. Încearcă din nou.');
-      }
+      setError(errorText(requestError, 'Acțiunea nu a putut fi aplicată. Încearcă din nou.', {
+        400: 'Verifică datele introduse. Acțiunea nu a fost aplicată.',
+        401: 'Parola nu este corectă. Acțiunea nu a fost aplicată.',
+        403: current.type === 'appeal' ? 'Contestația trebuie analizată de altă persoană decât cea care a luat decizia.' : 'Nu ai dreptul să procesezi această raportare sau există un conflict de interese.',
+        409: 'Starea s-a schimbat între timp. Închide dialogul și reîncarcă lista.',
+      }));
     } finally {
       setPassword('');
       setSubmitting(false);
@@ -169,7 +169,7 @@ export default function Moderation() {
   createEffect(() => {
     if (auth.loading()) return;
     if (!auth.isAuthenticated()) {
-      navigate('/login');
+      navigate(loginPath('/moderare'), { replace: true });
       return;
     }
     if (!privilegedRoles.includes(auth.user()?.role)) {
@@ -210,7 +210,7 @@ export default function Moderation() {
 
         <div class="surface moderation-policy-note">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3 4.5 6v5.5c0 4.8 3 7.9 7.5 9.5 4.5-1.6 7.5-4.7 7.5-9.5V6L12 3Z" stroke="currentColor" stroke-width="1.8" /><path d="M12 8v5m0 3h.01" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg>
-          <p>O decizie închide fluxul de triere, dar nu șterge automat conținutul și nu suspendă conturi. Verifică <A href="/reguli">regulile comunității</A>, documentează motivul minim necesar și evită datele sensibile în note.</p>
+          <p>O decizie poate elimina conținutul, avertiza sau suspenda temporar contul. Autorul primește motivul și poate contesta o singură dată. Verifică <A href="/reguli">regulile comunității</A>, documentează motivul minim necesar și evită datele sensibile în note.</p>
         </div>
 
         <div class="moderation-tabs" role="tablist" aria-label="Stări de moderare">
@@ -226,8 +226,34 @@ export default function Moderation() {
 
         <Show when={!loading()} fallback={<div class="surface skeleton"><div class="skeleton-lines"><div class="skeleton-line" /><div class="skeleton-line" /><div class="skeleton-line" /></div></div>}>
           <Show
-            when={!['audit', 'roles'].includes(activeTab())}
+            when={!['audit', 'roles', 'appeals'].includes(activeTab())}
             fallback={
+              <>
+              <Show when={activeTab() === 'appeals'}>
+                <Show when={appeals().length > 0} fallback={<div class="surface state-card"><div><span class="state-icon">✓</span><h2>Nicio contestație</h2><p>Contestațiile noi apar aici, cele mai vechi primele.</p></div></div>}>
+                  <div class="moderation-list">
+                    <For each={appeals()}>{(appeal) => (
+                      <article class="surface moderation-card">
+                        <div class="moderation-card-head"><div>
+                          <p class="moderation-card-kicker">{targetLabel(appeal.target_type)} · {reasonLabel(appeal.reason)}</p>
+                          <h2><A href={userPath(appeal.username)}>@{appeal.username}</A></h2>
+                        </div></div>
+                        <p class="moderation-context"><span>Măsura luată</span>{[appeal.content_removed && 'conținut eliminat', appeal.suspended_until && `suspendare până la ${fullDate(appeal.suspended_until)}`].filter(Boolean).join(', ') || 'avertisment'}. {appeal.message}</p>
+                        <Show when={appeal.excerpt}><div class="moderation-evidence"><span>Extras păstrat</span><p>{appeal.excerpt}</p></div></Show>
+                        <div class="moderation-resolution"><span>Contestația</span><p>{appeal.appeal_text}</p></div>
+                        <div class="moderation-card-meta"><span>Trimisă {fullDate(appeal.appealed_at)}</span></div>
+                        <div class="moderation-card-actions">
+                          <Show when={!appeal.decided_by_me || auth.user()?.role === 'admin'} fallback={<p class="field-hint">Ai luat decizia inițială, deci o analizează altcineva.</p>}>
+                            <button type="button" class="btn btn-secondary" onClick={() => { openDialog('appeal', appeal); setDecision('reject'); }}>Respinge</button>
+                            <button type="button" class="btn btn-primary" onClick={() => { openDialog('appeal', appeal); setDecision('accept'); }}>Admite</button>
+                          </Show>
+                        </div>
+                      </article>
+                    )}</For>
+                  </div>
+                </Show>
+              </Show>
+              <Show when={activeTab() !== 'appeals'}>
               <Show
                 when={activeTab() === 'roles'}
                 fallback={
@@ -264,6 +290,8 @@ export default function Moderation() {
                   </div>
                 </Show>
               </Show>
+              </Show>
+              </>
             }
           >
             <Show when={reports().length > 0} fallback={<div class="surface state-card"><div><span class="state-icon">✓</span><h2>Coada este liberă</h2><p>Nu există raportări vizibile pentru această stare și pentru nivelul tău de acces.</p></div></div>}>
@@ -272,7 +300,7 @@ export default function Moderation() {
                   <article class="surface moderation-card">
                     <div class="moderation-card-head">
                       <div>
-                        <p class="moderation-card-kicker">{targetLabels[report.target_type] || 'Conținut'} · {reasonLabels[report.reason] || report.reason}</p>
+                        <p class="moderation-card-kicker">{targetLabel(report.target_type)} · {reasonLabel(report.reason)}</p>
                         <h2>
                           <Show when={report.target_type === 'user'} fallback={report.target_label}>
                             <A href={profilePath(report.target_id)}>{report.target_label}</A>
@@ -285,6 +313,7 @@ export default function Moderation() {
                     <Show when={report.target_excerpt}>
                       <div class="moderation-evidence"><span>Extras păstrat</span><p>{report.target_excerpt}</p></div>
                     </Show>
+                    <Show when={report.target_type === 'post'}><A href={postPath(report.target_id)} class="text-link">Deschide postarea</A></Show>
                     <Show when={report.details}>
                       <div class="moderation-context"><span>Contextul raportării</span><p>{report.details}</p></div>
                     </Show>
@@ -327,7 +356,7 @@ export default function Moderation() {
               <div>
                 <p class="sidebar-eyebrow">Confirmare privilegiată</p>
                 <h2 id="moderation-dialog-title">
-                  {dialog()?.type === 'claim' ? 'Preia raportarea' : (dialog()?.type === 'release' ? 'Eliberează raportarea' : 'Înregistrează decizia')}
+                  {{ claim: 'Preia raportarea', release: 'Eliberează raportarea', appeal: decision() === 'accept' ? 'Admite contestația' : 'Respinge contestația' }[dialog()?.type] || 'Înregistrează decizia'}
                 </h2>
               </div>
               <button type="button" class="icon-button" onClick={closeDialog} disabled={submitting()} aria-label="Închide">
@@ -343,6 +372,35 @@ export default function Moderation() {
                     <option value="dismissed">Închisă fără acțiune</option>
                   </select>
                 </div>
+                <Show when={decision() === 'resolved'}>
+                  <div>
+                    <label class="field-label" for="moderation-measure">Măsură pentru cont</label>
+                    <select id="moderation-measure" class="input" value={measure()} disabled={submitting()} onChange={(event) => setMeasure(event.currentTarget.value)}>
+                      <option value="none">Nicio măsură</option>
+                      <option value="warn">Avertisment</option>
+                      <option value="suspend">Suspendare temporară</option>
+                    </select>
+                  </div>
+                  <Show when={measure() === 'suspend'}>
+                    <div>
+                      <label class="field-label" for="moderation-days">Durata suspendării</label>
+                      <select id="moderation-days" class="input" value={suspendDays()} disabled={submitting()} onChange={(event) => setSuspendDays(event.currentTarget.value)}>
+                        <For each={[['1', 'O zi'], ['3', '3 zile'], ['7', '7 zile'], ['30', '30 de zile'], ['90', '90 de zile'], ['365', 'Un an']]}>{([value, label]) => <option value={value}>{label}</option>}</For>
+                      </select>
+                    </div>
+                  </Show>
+                  <Show when={dialog()?.report.target_type !== 'user'}>
+                    <label class="moderation-check"><input type="checkbox" checked={removeContent()} disabled={submitting()} onChange={(event) => setRemoveContent(event.currentTarget.checked)} />Elimină definitiv conținutul raportat</label>
+                  </Show>
+                  <Show when={measure() !== 'none' || removeContent()}>
+                    <div>
+                      <label class="field-label" for="moderation-message">Mesaj pentru autor</label>
+                      <textarea id="moderation-message" class="textarea" rows="3" maxlength="1000" value={memberMessage()} disabled={submitting()} onInput={(event) => setMemberMessage(event.currentTarget.value)} placeholder="Explică ce regulă a fost încălcată. Nu dezvălui cine a raportat." />
+                    </div>
+                  </Show>
+                </Show>
+              </Show>
+              <Show when={['decision', 'appeal'].includes(dialog()?.type)}>
                 <div>
                   <label class="field-label" for="moderation-note">Notă internă obligatorie</label>
                   <textarea id="moderation-note" class="textarea" rows="4" maxlength="1000" value={note()} disabled={submitting()} onInput={(event) => setNote(event.currentTarget.value)} placeholder="Motivul concis al deciziei; nu copia date sensibile inutile." />

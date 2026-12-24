@@ -4,28 +4,19 @@ import { api } from '../api';
 import { useAuth } from '../AuthContext';
 import Navbar from '../components/Navbar';
 import PageMeta from '../components/PageMeta';
-import { getImageUrl, profilePath } from '../utils/urls';
-import { appendNotifications, inboxFilter, INBOX_CATEGORIES, INBOX_STATUSES, notificationDestination } from '../utils/notifications';
+import { onLive, refreshUnread } from '../LiveUpdates';
+import Avatar from '../components/Avatar';
+import Icon from '../components/Icon';
+import { formatDate, fullDate } from '../utils/dates';
+import { errorText } from '../utils/errors';
+import { displayName } from '../utils/people';
+import { profilePath } from '../utils/urls';
+import { appendNotifications, inboxFilter, INBOX_CATEGORIES, INBOX_STATUSES, notificationCopy, notificationDestination } from '../utils/notifications';
 import './Notifications.css';
 
 const PAGE_SIZE = 20;
 
-const notificationCopy = {
-  follow_request: 'ți-a trimis o cerere de urmărire',
-  follow_accepted: 'ți-a acceptat cererea de urmărire',
-  new_follower: 'a început să te urmărească',
-  post_like: 'a apreciat postarea ta',
-  post_comment: 'a comentat la postarea ta',
-};
-
-const dateFormatter = new Intl.DateTimeFormat('ro-RO', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-});
-
-function announceNotificationChange() {
-  window.dispatchEvent(new CustomEvent('media:notifications-changed'));
-}
+const announceNotificationChange = () => refreshUnread('notifications');
 
 export default function Notifications() {
   const auth = useAuth();
@@ -69,10 +60,10 @@ export default function Notifications() {
       setNotifications((previous) => append ? appendNotifications(previous, data) : data);
       setNextOffset(offset + data.length);
       setHasMore(data.length === limit && offset + data.length < 500);
-    } catch {
+    } catch (requestError) {
       if (!current()) return;
       if (!append) { setNotifications([]); setNextOffset(0); setHasMore(false); }
-      setError('Notificările nu au putut fi încărcate. Încearcă din nou.');
+      setError(errorText(requestError, 'Notificările nu au putut fi încărcate. Încearcă din nou.'));
     } finally {
       if (current()) { setLoading(false); setLoadingMore(false); setRefreshing(false); }
     }
@@ -138,6 +129,12 @@ export default function Notifications() {
     void loadNotifications();
   }));
 
+  // New activity appears in place, unless an action or a longer list is in use.
+  onLive('notifications', () => {
+    if (busy() || loading() || loadingMore() || nextOffset() > PAGE_SIZE || document.visibilityState === 'hidden') return;
+    void loadNotifications({ soft: true });
+  });
+
   const changeFilter = (key, value) => setParams({ [key]: value === 'all' ? undefined : value });
 
   return (
@@ -151,15 +148,8 @@ export default function Notifications() {
       <Navbar />
       <main class="notifications-page app-container">
         <header class="notifications-hero">
-          <span class="notifications-hero-icon" aria-hidden="true">
-            <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
-              <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM9.8 21h4.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-            </svg>
-          </span>
           <div class="notifications-hero-copy">
-            <p class="sidebar-eyebrow">Activitatea ta</p>
             <h1>Notificări</h1>
-            <p>Aprecieri, comentarii și actualizări despre persoanele cu care te conectezi.</p>
           </div>
           <Show when={notifications().some((item) => !item.is_read)}>
             <button
@@ -230,18 +220,14 @@ export default function Notifications() {
                       href={profilePath(notification.actor.id)}
                       class="notification-avatar-link"
                       onClick={() => void markRead(notification)}
-                      aria-label={`Deschide profilul ${notification.actor.username}`}
+                      aria-label={`Deschide profilul ${displayName(notification.actor)}`}
                     >
-                      <Show
-                        when={notification.actor.avatar_url}
-                        fallback={<span class="notification-avatar avatar-fallback">{notification.actor.username.charAt(0).toUpperCase()}</span>}
-                      >
-                        <img class="notification-avatar avatar" src={getImageUrl(notification.actor.avatar_url)} alt="" loading="lazy" decoding="async" />
-                      </Show>
+                      <Avatar user={notification.actor} class="notification-avatar" />
                     </A>
                     <div class="notification-copy">
-                      <p><A href={profilePath(notification.actor.id)} onClick={() => void markRead(notification)}>{notification.actor.username}</A> {notificationCopy[notification.kind] || 'are o actualizare pentru tine'}.</p>
-                      <time datetime={notification.created_at}>{dateFormatter.format(new Date(notification.created_at))}</time>
+                      <p><A href={profilePath(notification.actor.id)} onClick={() => void markRead(notification)}>{displayName(notification.actor)}</A> {notificationCopy(notification.kind)}.</p>
+                      <Show when={notification.excerpt}><p class="notification-excerpt">{notification.excerpt}</p></Show>
+                      <time datetime={notification.created_at} title={fullDate(notification.created_at)}>{formatDate(notification.created_at)}</time>
                     </div>
                     <div class="notification-actions">
                       <A

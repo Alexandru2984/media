@@ -17,6 +17,10 @@ export const withQuery = (path, parameters) => {
 
 export const profilePath = (userId) => `/profile/${encodePathSegment(userId)}`;
 
+export const userPath = (username) => `/u/${encodePathSegment(username)}`;
+
+export const messagePath = (userId) => `/mesaje/${encodePathSegment(userId)}`;
+
 export const postPath = (postId) => `/post/${encodePathSegment(postId)}`;
 
 export const loginPath = (returnPath = '/') => withQuery('/login', { next: returnPath });

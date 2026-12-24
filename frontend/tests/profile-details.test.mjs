@@ -6,8 +6,10 @@ test('profile details are optional Unicode text with matching scalar limits', ()
   assert(profileDetailsAreValid({ ...profileDetailsFrom(null), display_name: '📚'.repeat(50) }));
   assert(!profileDetailsAreValid({ ...profileDetailsFrom(null), display_name: '📚'.repeat(51) }));
   assert(!profileDetailsAreValid({ ...profileDetailsFrom(null), location: 'București\nAlt loc' }));
-  assert(profileCoreIsValid('📚'.repeat(32), '📷'.repeat(240)));
-  assert(!profileCoreIsValid('x', 'Bio'));
+  assert(profileCoreIsValid('ana.pop_1', '📷'.repeat(240)));
+  assert(!profileCoreIsValid('ana', '📷'.repeat(241)));
+  for (const username of ['x', 'ana pop', 'ănă', '📚'.repeat(8), 'a'.repeat(33)]) assert(!profileCoreIsValid(username, 'Bio'), username);
+  assert(profileCoreIsValid('Ana Pop', 'Bio', 'Ana Pop'), 'an unchanged older name stays usable');
 });
 test('external websites reject ambiguous schemes, credentials and non-public hosts', () => {
   assert.equal(publicWebsite(' HTTPS://EXAMPLE.COM:443/portofoliu?q=1#intro '), 'https://example.com/portofoliu?q=1#intro');
