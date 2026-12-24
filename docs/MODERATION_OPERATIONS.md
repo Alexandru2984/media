@@ -16,8 +16,14 @@ endpoint or copied into a client bundle.
   including after the original target is deleted.
 - A report must be claimed before a decision. State changes and report-audit
   events commit in one transaction.
-- `resolved` is a triage state. It does not delete content, suspend an account,
-  or notify a user.
+- A decision may also warn the author, remove the reported content, or suspend
+  the account for 1–365 days. Each of these needs a written message, which the
+  author sees together with the reason. Nothing is applied automatically.
+- A suspended member cannot publish or interact, but keeps reading, export,
+  deletion, block/mute and account security controls.
+- Every notice can be appealed once. The moderator who decided cannot review the
+  appeal, unless they are an administrator; nobody reviews their own. Accepting
+  lifts the suspension. Removed content is gone and is not restored.
 - There is no HTTP endpoint that grants or revokes roles.
 
 ## Granting a role
@@ -149,9 +155,9 @@ incident log. Never include report text or passwords in tickets or chat.
   or moderator identities. A moderator's export contains their own action and
   role-change history without the database actor.
 
-The application still lacks appeals, legal-hold automation, moderator notices,
-automatic enforcement, and a formally approved retention schedule. Treat these
-as open product and privacy work, not as implied behavior.
+Private messages are not visible in the moderation workspace. The application
+still lacks legal-hold automation and a formally approved retention schedule.
+Treat these as open product and privacy work, not as implied behavior.
 
 ## Monitoring and response
 
@@ -167,6 +173,11 @@ FROM content_reports
 WHERE status IN ('open', 'reviewing')
   AND updated_at < CURRENT_TIMESTAMP(6) - INTERVAL 24 HOUR
 ORDER BY updated_at ASC;
+
+SELECT id, appealed_at
+FROM moderation_notices
+WHERE appeal_status = 'pending'
+ORDER BY appealed_at ASC;
 
 SELECT username_snapshot, previous_role, new_role, created_at
 FROM moderation_role_events

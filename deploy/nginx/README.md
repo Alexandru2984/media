@@ -19,6 +19,10 @@ on a host without those dependencies.
 
 ## Validation and rollout
 
+`check-config.sh` tests the tracked files in a temporary directory, without root
+and without touching the host configuration. `check-config.sh --serve 28443 8099`
+serves them locally in front of the demo API.
+
 1. Back up every existing target file outside the repository.
 2. Install the files as root with mode `0644` and owner `root:root`.
 3. Run `nginx -t`; restore the backups immediately on failure.

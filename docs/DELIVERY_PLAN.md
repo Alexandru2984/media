@@ -1,4 +1,17 @@
-# Media — delivery plan, updated 2026-11-23
+# Media — delivery plan, updated 2026-12-24
+
+**Ready on `main`, not deployed (2026-12-24).** Messages interface, mentions,
+threads, polls, reactions, quotes, Explore, suggested people, `/u/` addresses,
+live hints, two-factor sign-in, moderation decisions with appeals, opt-in search
+indexing, a rebuilt responsive web app and CI. The
+[audit](audits/2026-12-24-security-and-product-audit.md) lists findings, results
+and operator actions; [DEPLOYMENT.md](../DEPLOYMENT.md) has the release order.
+
+**Next candidates:** several images per post with derivatives, notification quiet
+hours, sign-in alerts, passkeys and breached-password screening, a least-privilege
+migration account, metrics and alert ownership, legal review of public policies.
+
+Everything below is the record up to 2026-11-23.
 
 This plan supplements ROADMAP.md with the next concrete releases. A feature is
 finished only after its failure states, authorization boundaries, responsive
@@ -16,7 +29,7 @@ vendor assumptions and release blockers. Do not rotate its credentials, send
 test messages or plan restoration. The generic SMTP code is provider-independent;
 a legacy hostname in local configuration is not evidence of an active provider.
 
-## Delivered and verified in this session
+## Delivered and verified by 2026-11-23
 
 - Direct media authorization, restricted upload namespaces and independent
   application cache policy are live.

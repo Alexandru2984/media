@@ -32,7 +32,10 @@ configurează:
 - `APP_URL_LOCAL` și `APP_URL_PRODUCTION` (`https` obligatoriu în producție);
 - `ENVIRONMENT=production`;
 - `SERVER_HOST=127.0.0.1`, `SERVER_PORT=8083`;
-- `CORS_ORIGIN=https://media.micutu.com`.
+- `CORS_ORIGIN=https://media.micutu.com`;
+- `ACCOUNT_SECRET_KEY`, generat o singură dată cu `openssl rand -hex 32`, pentru
+  verificarea în doi pași. Păstrează o copie lângă celelalte secrete de
+  recuperare: fără el, membrii cu 2FA pot intra doar cu coduri de recuperare.
 
 Nu mai există `JWT_SECRET`: autentificarea folosește tokenuri aleatoare opace,
 iar baza stochează numai hashurile lor. Nu păstra credentiale, dumpuri, chei sau
@@ -41,8 +44,9 @@ uploaduri reale în Git.
 ## Baza de date și migrații
 
 Schema trebuie să fie `utf8mb4`. SQLx încorporează migrațiile din
-`backend/migrations`, le verifică prin checksum și le înregistrează în
-`_sqlx_migrations` la pornirea candidatului.
+`backend/migrations`. Le aplică numai binarul `migrate`, prin
+`deploy/scripts/apply-migrations.py`; API-ul verifică checksum-urile la pornire și
+nu modifică schema.
 
 Înainte de o migrare live:
 
@@ -52,8 +56,26 @@ Schema trebuie să fie `utf8mb4`. SQLx încorporează migrațiile din
 4. verifică `_sqlx_migrations`, schema, numărul de rânduri și health checks;
 5. promovează numai dacă rollbackul binarului și restaurarea dumpului sunt clare.
 
-Rolul aplicației are momentan nevoie de DDL pentru migrarea la startup. Separarea
-ulterioară într-un job/rol de migrare cu privilegii temporare rămâne obligatorie.
+Rolul aplicației are încă `ALL PRIVILEGES` pe schema proprie, deși API-ul nu mai
+execută DDL. Separarea unui rol de migrare rămâne o acțiune a operatorului.
+
+## Release cu migrații multiple
+
+Versiunea din 2026-12-24 adaugă patru migrații, aditive. Ordinea contează: Nginx
+nu mai forțează `noindex` pe profiluri și postări, deci noul API, care trimite
+antetul per cont, trebuie să fie activ înainte.
+
+1. Setează `ACCOUNT_SECRET_KEY` în `backend/.env`.
+2. `sudo deploy/scripts/apply-migrations.py --dry-run --expect-pending 4 ID`,
+   apoi aceeași comandă fără `--dry-run`. Fără număr, scriptul acceptă una singură.
+3. `sudo deploy/scripts/deploy-backend.sh ID`.
+4. `sudo deploy/scripts/deploy-frontend.sh ID`.
+5. Instalează `deploy/nginx` conform README-ului său, `nginx -t`, apoi reload.
+6. Verifică public `/explorare`, `/sitemap-community.xml`, `/api/events` (cu
+   sesiune) și `X-Robots-Tag: noindex` pe un profil care nu a permis indexarea.
+
+La rollback, readu mai întâi vhostul anterior, apoi frontendul și API-ul.
+Migrațiile rămân în schemă.
 
 ## Build verificabil
 
@@ -160,7 +182,7 @@ curl -fsS https://media.micutu.com/
 curl -fsS https://media.micutu.com/api/health/ready
 ```
 
-Pentru rutele editoriale publice, verifică separat `/`, `/despre`, `/reguli`,
+Pentru rutele editoriale publice, verifică separat `/`, `/explorare`, `/despre`, `/reguli`,
 `/confidentialitate`, `/termeni` și `/ajutor`: fiecare trebuie să răspundă `200`,
 să livreze titlu/canonical/JSON-LD propriu și să conțină HTML util înainte de
 execuția JavaScript. O cale inexistentă trebuie să rămână `404`, iar rutele

@@ -8,7 +8,15 @@
   (hashurile bcrypt vechi se actualizează după autentificare validă)
 - Producție: Cloudflare Tunnel, Nginx și serviciu systemd izolat
 
-## Configurare locală
+## Cel mai rapid: date demo
+
+`./start.sh` compilează și pornește API-ul cu persoane și postări demonstrative,
+apoi aplicația pe `http://127.0.0.1:3005`. Baza este temporară și se șterge la
+oprire; `backend/.env` nu este citit. Conturile și parola demo sunt afișate la
+pornire. Vite trimite implicit `/api` către portul 8099, niciodată către API-ul
+de producție.
+
+## Configurare locală cu bază proprie
 
 1. Creează o bază MySQL goală și un utilizator dedicat.
 2. Copiază `backend/.env.example` în `backend/.env` și înlocuiește toate
@@ -19,18 +27,20 @@
 Backend:
 
 ```bash
-cargo run --manifest-path backend/Cargo.toml
+cd backend
+cargo run --locked --bin migrate -- apply NUMELE_BAZEI
+cargo run --locked --bin social-media-backend
 ```
 
-La pornire, SQLx aplică migrațiile versionate din `backend/migrations` și API-ul
-ascultă implicit pe `http://127.0.0.1:8083`.
+Migrațiile se aplică numai prin binarul `migrate`; API-ul doar le verifică la
+pornire și refuză o schemă incompletă.
 
 Frontend, din alt terminal:
 
 ```bash
 cd frontend
 npm ci
-npm run dev
+MEDIA_API_TARGET=http://127.0.0.1:PORTUL_API npm run dev
 ```
 
 Vite ascultă strict pe `http://127.0.0.1:3005`.
@@ -73,7 +83,6 @@ Vite sau să trimită originea locală configurată.
 - `DELETE /api/auth/sessions/:id`
 - `POST /api/auth/forgot-password`, `POST /api/auth/reset-password`
 - `GET /api/posts`, `POST /api/posts`, `PUT|DELETE /api/posts/:id`
-- `POST /api/posts/:id/like`
 - `GET|POST /api/posts/:id/comments`, `PUT|DELETE /api/comments/:id`
 - `GET /api/search?q=...`
 - `GET /api/users/:id`, `PUT /api/users/me/profile`
@@ -84,10 +93,13 @@ Vite sau să trimită originea locală configurată.
 - `PUT|DELETE /api/posts/:id/hide`, `GET /api/hidden-posts`
 - `GET|POST /api/reports`, `DELETE /api/reports/:id`
 - `POST /api/users/me/avatar`, `POST /api/posts/upload-image`
-- `GET|POST /api/messages`
+- `GET|POST /api/messages`, `GET /api/events` (semnale live, fără conținut)
 - `GET /api/health/live`, `GET /api/health/ready`
 
-Parolele trebuie să aibă minimum 12 caractere și maximum 72 de octeți.
+Lista completă este în `backend/src/routes.rs`.
+
+Parolele trebuie să aibă minimum 12 caractere, cel puțin 5 diferite, maximum 72 de
+octeți și să nu fie construite din numele de utilizator sau adresa de email.
 Conținutul și uploadurile au limite validate din nou în backend.
 
 ## Structură

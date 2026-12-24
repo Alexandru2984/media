@@ -26,32 +26,36 @@ on content and media, a sandboxed service unit, and escaped server-rendered HTML
 
 | ID | Severity | Finding | Location | Status |
 | --- | --- | --- | --- | --- |
-| MSG-01 | High (broken feature) | `UPDATE messages SET read = 1` uses an unquoted reserved word. MariaDB 11.8 rejects it (error 1064), so every conversation read returns 500. | `handlers.rs` `get_messages` | open |
-| MOD-01 | High | Moderators can only resolve or dismiss reports. No action removes content or stops an abusive account. | `moderation.rs` | open |
-| AUTH-01 | High | Login failures are limited only per IP at Nginx. A distributed attacker has no per-account limit. | `handlers.rs` `login` | open |
+| MSG-01 | High (broken feature) | `UPDATE messages SET read = 1` uses an unquoted reserved word. MariaDB 11.8 rejects it (error 1064), so every conversation read returns 500. | `handlers.rs` `get_messages` | fixed (aec8102) |
+| MOD-01 | High | Moderators can only resolve or dismiss reports. No action removes content or stops an abusive account. | `moderation.rs` | fixed (5d41755, 61c3283) |
+| AUTH-01 | High | Login failures are limited only per IP at Nginx. A distributed attacker has no per-account limit. | `handlers.rs` `login` | fixed (260a08c) |
 | OPS-01 | High (operational) | The live `SMTP_SERVER` still names the retired provider, so recovery and verification email cannot be relied on. Needs an operator credential. | live configuration | operator |
-| MAIL-01 | Medium | Recovery, verification and email-change requests have no per-account budget, which allows mailbox flooding and token-row growth. | `handlers.rs` | open |
-| DOS-01 | Medium | Comment and message lists have no `LIMIT`; posts, comments and messages have no per-account creation budget. | `handlers.rs` | open |
-| ID-01 | Medium | Usernames and display names accept zero-width, bidirectional and look-alike characters, enabling visual impersonation. | `validation.rs`, `profile_details.rs` | open |
-| AUTH-02 | Medium | No second factor exists. | account flows | open |
-| AUTH-03 | Medium | Twelve repeated characters, or a password containing the username, are accepted. | `validation.rs` | open |
-| DEP-01 | Medium | Five `lettre` advisories (including SMTP command injection), three `serde_json` advisories, and six npm advisories in build tooling. | lockfiles | open |
-| AUTHZ-01 | Low | Commenters can still edit a comment after losing access to its post; post authors cannot remove comments from their own posts. | `handlers.rs` | open |
-| PERF-01 | Low | Seven copies of the feed query each join an aggregate over the whole `posts` table. | `handlers.rs` | open |
-| DEV-01 | Low | The Vite development proxy is fixed to port 8083, which is the production API on this host. The seeder has a hard-coded SQLite URL and cannot run; `start.sh` prints wrong ports. | `vite.config.js`, `seed.rs`, `start.sh` | open |
+| MAIL-01 | Medium | Recovery, verification and email-change requests have no per-account budget, which allows mailbox flooding and token-row growth. | `handlers.rs` | fixed (260a08c) |
+| DOS-01 | Medium | Comment and message lists have no `LIMIT`; posts, comments and messages have no per-account creation budget. | `handlers.rs` | fixed (260a08c, aec8102) |
+| ID-01 | Medium | Usernames and display names accept zero-width, bidirectional and look-alike characters, enabling visual impersonation. | `validation.rs`, `profile_details.rs` | fixed (260a08c) |
+| AUTH-02 | Medium | No second factor exists. | account flows | fixed (5d41755, 61c3283) |
+| AUTH-03 | Medium | Twelve repeated characters, or a password containing the username, are accepted. | `validation.rs` | fixed (260a08c, 86147c2) |
+| DEP-01 | Medium | Five `lettre` advisories (including SMTP command injection), three `serde_json` advisories, and six npm advisories in build tooling. | lockfiles | fixed (d412d88, 5d69b7a) |
+| AUTHZ-01 | Low | Commenters can still edit a comment after losing access to its post; post authors cannot remove comments from their own posts. | `handlers.rs` | fixed (ff9437d) |
+| PERF-01 | Low | Seven copies of the feed query each join an aggregate over the whole `posts` table. | `handlers.rs` | fixed (ff9437d) |
+| DEV-01 | Low | The Vite development proxy is fixed to port 8083, which is the production API on this host. The seeder has a hard-coded SQLite URL and cannot run; `start.sh` prints wrong ports. | `vite.config.js`, `seed.rs`, `start.sh` | fixed (4e0de7b, 42391ab) |
 | DB-01 | Low | The runtime database account holds `ALL PRIVILEGES` on its schema, including DDL. | database grants | operator |
+| CONC-01 | Medium | Concurrent likes, saves and follows could deadlock on gap locks and return 500. Found while building the lock-order check. | transactions in `handlers.rs` | fixed (260a08c) |
+| UI-01 | Low | Sign-out reported success even when the server had not confirmed it. | `AuthContext.jsx` | fixed (61c3283) |
+| OPS-02 | Low | The production migration runner accepted only one pending migration, so this release could not be applied. | `apply-migrations.py` | fixed (52ea2bb) |
 | CSP-01 | Accepted | `script-src` keeps `'unsafe-inline'` for the injected Cloudflare challenge. The operator requires Cloudflare. | Nginx snippet | accepted |
 
 ### Applicability notes
 
 - `lettre` recipients are parsed as `Address` before use, which limits the SMTP
   injection path; the upgrade is still required.
-- `libsqlite3-sys` is locked through an optional SQLx backend and is not compiled.
-  `chrono` is unmaintained, with no known vulnerability. Neither is suppressed.
+- `libsqlite3-sys` is locked through an optional SQLx backend and is not compiled;
+  the lockfile now names a patched version. `chrono` is unmaintained, with no
+  known vulnerability, and stays visible as a warning.
 - The npm findings affect build tooling, not shipped code. The critical Vite one
   needs a network-exposed dev server; this project binds it to loopback.
 
-## Product gaps
+## Product gaps at the audited revision
 
 Direct messages have an API but no interface. There are no mentions, comment
 replies, polls, reactions, trends, suggested people or readable profile URLs.
@@ -67,3 +71,38 @@ member content because no consent setting exists. No CI runs on the repository.
 
 Each step is a separate commit with regression checks. Production deployment is a
 separate operator decision.
+
+## Remediation status
+
+All repository findings above are fixed on `main`. **Nothing has been deployed:**
+production still runs the previous release, so MSG-01 and the other findings
+remain live until the [release steps](../../DEPLOYMENT.md) are followed.
+
+| Check on the remediated revision | Result |
+| --- | --- |
+| Rust formatting, Clippy with warnings denied, unit tests | pass; 101 tests |
+| Media, identity and export harness, release build | pass, including the migration runner with two pending migrations |
+| Feature harness, release build | pass; 821 checks in 11 isolated databases |
+| Node unit tests, build, size budgets, public pages | pass; 52 tests |
+| Browser journeys against the real API | pass; 10 journeys, 320–1440 px |
+| Browser states with synthetic responses | pass; 5 scripts |
+| Tracked Nginx site served locally in front of the demo API | pass; indexing headers, redirects, live stream |
+| `cargo audit`, `npm audit` | no vulnerabilities; one maintenance warning (`chrono`) |
+
+### Left to the operator
+
+- **OPS-01:** configure a working SMTP provider. Without it, verification and
+  password recovery cannot be relied on.
+- **DB-01:** the API no longer runs DDL; give it an account without DDL rights and
+  keep a separate one for migrations.
+- Set `ACCOUNT_SECRET_KEY` before the release, or two-factor stays unavailable.
+- Privacy and terms text now describes messages, indexing and moderation, but has
+  not had a legal review.
+
+### Known limits
+
+- Failed sign-in counts per account are held in memory: a restart clears them,
+  and they would not be shared between several API processes.
+- Direct messages are readable by whoever administers the database.
+- There is no breached-password lookup and no passkey support.
+- No load test or third-party penetration test has been done.

@@ -41,8 +41,8 @@ development database. `migrate manifest` requires no credentials; `migrate apply
 EXPECTED_DATABASE` verifies its connected database before touching the schema.
 
 For production, `apply-migrations.py` requires root, shares the deploy lock,
-matches the compiled manifest to source and installed history, and permits at
-most one pending migration. It retains a root-only compressed database backup
+matches the compiled manifest to source and installed history, and permits one
+pending migration unless `--expect-pending COUNT` confirms how many were reviewed. It retains a root-only compressed database backup
 only after restoring it into an isolated database and verifying table counts,
 migration history and `mariadb-check`. An immutable sandboxed migration job then
 applies the change without starting HTTP, email or maintenance workers:
