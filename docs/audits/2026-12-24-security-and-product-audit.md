@@ -1,0 +1,69 @@
+# Security and product audit — 2026-12-24
+
+- **Revision:** `3880895` (five commits ahead of `origin/main`)
+- **Scope:** Rust API, SolidJS client, migrations, tracked Nginx/systemd
+  configuration, dependency graphs, and non-mutating checks of the live service.
+- **Method:** full manual read of the API and the main client flows, statement
+  preparation against the production MariaDB version (nothing executed), locked
+  test suites, the disposable HTTP/MariaDB harness, `cargo audit`, `npm audit`,
+  and anonymous probes of the public site.
+- **Limits:** no load testing, no third-party penetration test, no email was sent
+  and no production row was read beyond aggregate counts. An audit does not prove
+  the absence of flaws.
+
+## Baseline
+
+86 Rust tests, 49 Node tests and 450 disposable HTTP checks pass. Production is
+healthy, but holds zero users and zero posts. Tracked Nginx and systemd files
+match the deployed copies.
+
+Existing strengths, confirmed in code: Argon2id with bounded workers, hashed
+opaque sessions in a `__Host-` cookie, exact-origin enforcement on mutations,
+bound SQL everywhere, decoded and re-encoded uploads, server-side audience checks
+on content and media, a sandboxed service unit, and escaped server-rendered HTML.
+
+## Confirmed findings
+
+| ID | Severity | Finding | Location | Status |
+| --- | --- | --- | --- | --- |
+| MSG-01 | High (broken feature) | `UPDATE messages SET read = 1` uses an unquoted reserved word. MariaDB 11.8 rejects it (error 1064), so every conversation read returns 500. | `handlers.rs` `get_messages` | open |
+| MOD-01 | High | Moderators can only resolve or dismiss reports. No action removes content or stops an abusive account. | `moderation.rs` | open |
+| AUTH-01 | High | Login failures are limited only per IP at Nginx. A distributed attacker has no per-account limit. | `handlers.rs` `login` | open |
+| OPS-01 | High (operational) | The live `SMTP_SERVER` still names the retired provider, so recovery and verification email cannot be relied on. Needs an operator credential. | live configuration | operator |
+| MAIL-01 | Medium | Recovery, verification and email-change requests have no per-account budget, which allows mailbox flooding and token-row growth. | `handlers.rs` | open |
+| DOS-01 | Medium | Comment and message lists have no `LIMIT`; posts, comments and messages have no per-account creation budget. | `handlers.rs` | open |
+| ID-01 | Medium | Usernames and display names accept zero-width, bidirectional and look-alike characters, enabling visual impersonation. | `validation.rs`, `profile_details.rs` | open |
+| AUTH-02 | Medium | No second factor exists. | account flows | open |
+| AUTH-03 | Medium | Twelve repeated characters, or a password containing the username, are accepted. | `validation.rs` | open |
+| DEP-01 | Medium | Five `lettre` advisories (including SMTP command injection), three `serde_json` advisories, and six npm advisories in build tooling. | lockfiles | open |
+| AUTHZ-01 | Low | Commenters can still edit a comment after losing access to its post; post authors cannot remove comments from their own posts. | `handlers.rs` | open |
+| PERF-01 | Low | Seven copies of the feed query each join an aggregate over the whole `posts` table. | `handlers.rs` | open |
+| DEV-01 | Low | The Vite development proxy is fixed to port 8083, which is the production API on this host. The seeder has a hard-coded SQLite URL and cannot run; `start.sh` prints wrong ports. | `vite.config.js`, `seed.rs`, `start.sh` | open |
+| DB-01 | Low | The runtime database account holds `ALL PRIVILEGES` on its schema, including DDL. | database grants | operator |
+| CSP-01 | Accepted | `script-src` keeps `'unsafe-inline'` for the injected Cloudflare challenge. The operator requires Cloudflare. | Nginx snippet | accepted |
+
+### Applicability notes
+
+- `lettre` recipients are parsed as `Address` before use, which limits the SMTP
+  injection path; the upgrade is still required.
+- `libsqlite3-sys` is locked through an optional SQLx backend and is not compiled.
+  `chrono` is unmaintained, with no known vulnerability. Neither is suppressed.
+- The npm findings affect build tooling, not shipped code. The critical Vite one
+  needs a network-exposed dev server; this project binds it to loopback.
+
+## Product gaps
+
+Direct messages have an API but no interface. There are no mentions, comment
+replies, polls, reactions, trends, suggested people or readable profile URLs.
+Anonymous visitors see only the landing page. Search indexing is off for all
+member content because no consent setting exists. No CI runs on the repository.
+
+## Delivery order
+
+1. Dependencies, messaging repair, account-aware limits, identity rules.
+2. Threads, mentions, hashtags, polls, reactions, explore, messages interface.
+3. Second factor, enforceable moderation.
+4. Responsive polish, consent-based indexing, CI.
+
+Each step is a separate commit with regression checks. Production deployment is a
+separate operator decision.
