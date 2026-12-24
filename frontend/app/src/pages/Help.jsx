@@ -8,9 +8,29 @@ const sections = [
     items: ['Recuperarea parolei necesită acces la adresa de email a contului. Dacă mesajul nu apare, verifică și folderul spam.', 'Dacă sesiunea ta este încă activă, schimbă parola direct din setări și verifică toate sesiunile.', 'Dacă nu mai ai nicio sesiune, folosește fluxul de recuperare și evită cererile repetate într-un interval scurt.'],
   },
   {
+    id: 'doi-pasi',
+    title: 'Verificarea în doi pași',
+    paragraphs: ['Din Setări → Doi pași poți cere la conectare și un cod dintr-o aplicație de autentificare. Scanează codul QR, confirmă cu primul cod și salvează codurile de recuperare într-un loc sigur: fiecare funcționează o singură dată și este calea de acces dacă pierzi telefonul.'],
+  },
+  {
     id: 'vizibilitate',
     title: 'Profil privat și relații',
     paragraphs: ['Un profil privat cere aprobarea urmăritorilor înainte de a le oferi acces la postări și media protejată. Poți anula cereri, elimina relații prin unfollow și bloca un cont. Identitatea de bază a profilului rămâne descoperibilă pentru ca oamenii să poată găsi contul corect.'],
+  },
+  {
+    id: 'publicare',
+    title: 'Postări, sondaje și citate',
+    paragraphs: ['O postare poate conține text, o imagine cu descriere, un sondaj cu 2–4 variante sau citatul altei postări. Scrie @ pentru a menționa pe cineva și # pentru un subiect. Rezultatele unui sondaj apar după ce votezi sau după încheiere. Comentariile au răspunsuri grupate, iar pe lângă apreciere poți alege o reacție.'],
+  },
+  {
+    id: 'explorare',
+    title: 'Explorează',
+    paragraphs: ['Explorează arată subiectele active și postările cu cele mai multe interacțiuni recente, numai din conturi publice. Fluxul principal rămâne cronologic, iar Urmărești arată doar conturile alese de tine.'],
+  },
+  {
+    id: 'mesaje',
+    title: 'Mesaje directe',
+    paragraphs: ['Deschide Mesaje sau butonul Mesaj de pe un profil. Din setări alegi cine îți poate scrie: oricine, numai conturile pe care le urmărești sau nimeni. Blocarea oprește conversația în ambele sensuri. Poți șterge un mesaj trimis; dispare pentru amândoi. Mesajele nu sunt criptate cap la cap, deci nu trimite parole sau documente.'],
   },
   {
     id: 'postare-fixata',
@@ -35,12 +55,12 @@ const sections = [
   {
     id: 'notificari',
     title: 'Notificări',
-    paragraphs: ['Inboxul din aplicație funcționează independent de email. Poți filtra notificările după starea citită/necitită și după urmăriri, aprecieri sau comentarii. Vezi deschide postarea pentru aprecieri și comentarii. Poți marca o notificare din nou ca necitită sau o poți șterge. Marchează toate ca citite se aplică tuturor notificărilor vizibile, inclusiv celor din afara filtrului; conturile blocate și silențiate sunt excluse. Inboxul păstrează până la 500 de notificări recente. Din Setări → Notificări poți opri separat cererile de urmărire, acceptările, urmăritorii noi, aprecierile și comentariile. Preferința se aplică evenimentelor viitoare și nu rescrie istoricul existent.'],
+    paragraphs: ['Inboxul din aplicație funcționează independent de email. Poți filtra notificările după starea citită/necitită și după urmăriri, aprecieri, comentarii sau mențiuni. Vezi deschide postarea sau chiar comentariul respectiv. Poți marca o notificare din nou ca necitită sau o poți șterge. Marchează toate ca citite se aplică tuturor notificărilor vizibile, inclusiv celor din afara filtrului; conturile blocate și silențiate sunt excluse. Inboxul păstrează până la 500 de notificări recente. Din Setări → Notificări poți opri separat cererile de urmărire, acceptările, urmăritorii noi, aprecierile, comentariile, răspunsurile și mențiunile. Preferința se aplică evenimentelor viitoare și nu rescrie istoricul existent.'],
   },
   {
     id: 'siguranta',
     title: 'Siguranță și raportare',
-    paragraphs: ['Folosește blocarea când ai nevoie să întrerupi interacțiunea, silențierea când vrei doar să nu mai vezi un cont și ascunderea pentru o postare individuală. Raportările sunt private față de contul raportat și pot fi revizuite sau retrase din Centrul de siguranță cât timp sunt deschise. Pentru pericol imediat, contactează serviciile locale de urgență; Media nu este un serviciu de intervenție.'],
+    paragraphs: ['Folosește blocarea când ai nevoie să întrerupi interacțiunea, silențierea când vrei doar să nu mai vezi un cont și ascunderea pentru o postare individuală. Raportările sunt private față de contul raportat și pot fi revizuite sau retrase din Centrul de siguranță cât timp sunt deschise. Dacă o decizie de moderare te privește, o găsești tot acolo, la Decizii, împreună cu motivul și posibilitatea de a o contesta o dată. Pentru pericol imediat, contactează serviciile locale de urgență; Media nu este un serviciu de intervenție.'],
   },
   {
     id: 'date',
@@ -63,7 +83,7 @@ export default function Help() {
       eyebrow="Centru de ajutor"
       title="Răspunsuri directe pentru contul și siguranța ta."
       introduction="Începe cu pașii de mai jos. Ei descriu comportamentul actual al produsului, inclusiv limitările cunoscute, fără să presupună că emailul funcționează."
-      updatedAt="23 noiembrie 2026"
+      updatedAt="24 decembrie 2026"
       sections={sections}
       notice={{ title: 'Protejează accesul la cont', copy: 'Păstrează accesul la adresa de email asociată contului. Dintr-o sesiune activă poți schimba parola și revoca dispozitivele pe care nu le recunoști.' }}
       callout={{

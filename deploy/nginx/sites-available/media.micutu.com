@@ -59,10 +59,10 @@ server {
         add_header X-Permitted-Cross-Domain-Policies "none" always;
     }
 
-    # Public profile previews are rendered by the API, but remain outside
-    # search indexes until members have an explicit indexing preference. Keep
-    # every request uncached so privacy changes and blocks take effect without
-    # an edge or browser retaining a previously authorized representation.
+    # Public profile previews are rendered by the API, which also sends the
+    # X-Robots-Tag matching the member's own indexing preference. Keep every
+    # request uncached so privacy changes and blocks take effect without an
+    # edge or browser retaining a previously authorized representation.
     location ~ "^/profile/([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89AaBb][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12})/$" {
         return 308 /profile/$1;
         include snippets/media-security-headers.conf;
@@ -76,13 +76,18 @@ server {
     location ~ "^/profile/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89AaBb][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$" {
         limit_req zone=media_api burst=60 nodelay;
         include snippets/media-api-proxy.conf;
-        add_header X-Robots-Tag "noindex, nofollow, noarchive" always;
+    }
+
+    # Readable profile addresses redirect to the canonical identifier.
+    location ~ "^/u/[A-Za-z0-9_.]{3,32}$" {
+        limit_req zone=media_api burst=60 nodelay;
+        include snippets/media-api-proxy.conf;
     }
 
     # Private application routes must not enter a search index. Serve the SPA
     # directly so the route keeps this response policy. Profile connection
     # lists remain private even though the base profile has a public preview.
-    location ~ ^/(login|register|forgot-password|search|salvate|cereri|notificari|siguranta|moderare|profile/[^/]+/(?:urmaritori|urmariri))/?$ {
+    location ~ ^/(login|register|forgot-password|search|mesaje(?:/[^/]+)?|salvate|cereri|notificari|siguranta|moderare|profile/[^/]+/(?:urmaritori|urmariri))/?$ {
         try_files /index.html =404;
         include snippets/media-security-headers.conf;
         add_header Cache-Control "no-cache" always;
@@ -97,6 +102,12 @@ server {
         default_type application/xml;
         include snippets/media-security-headers.conf;
         add_header Cache-Control "public, max-age=3600" always;
+    }
+
+    # Profiles and posts of members who allow indexing; rendered by the API.
+    location = /sitemap-community.xml {
+        limit_req zone=media_search burst=10 nodelay;
+        include snippets/media-api-proxy.conf;
     }
 
     location = /manifest.webmanifest {
@@ -123,11 +134,10 @@ server {
         add_header X-Permitted-Cross-Domain-Policies "none" always;
     }
 
-    # Post permalinks are rendered server-side for real share previews. They
-    # remain non-indexable until Media has an explicit per-account search-
-    # indexing choice and completed privacy/legal review. Every request reaches
-    # the API so privacy changes, blocks, hides, and deletions take effect
-    # without a browser or Cloudflare cache retaining an authorized response.
+    # Post permalinks are rendered server-side for real share previews. The API
+    # sends the X-Robots-Tag: only authors who opted in are indexable. Every
+    # request reaches the API so privacy changes, blocks, hides, and deletions
+    # take effect without a browser or Cloudflare cache retaining a response.
     location ~ "^/post/([0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89AaBb][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12})/$" {
         return 308 /post/$1;
         include snippets/media-security-headers.conf;
@@ -141,7 +151,6 @@ server {
     location ~ "^/post/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-4[0-9A-Fa-f]{3}-[89AaBb][0-9A-Fa-f]{3}-[0-9A-Fa-f]{12}$" {
         limit_req zone=media_api burst=60 nodelay;
         include snippets/media-api-proxy.conf;
-        add_header X-Robots-Tag "noindex, nofollow, noarchive" always;
     }
 
     location = / {
@@ -153,7 +162,7 @@ server {
         add_header X-Permitted-Cross-Domain-Policies "none" always;
     }
 
-    location ~ ^/(despre|reguli|confidentialitate|termeni|ajutor)/?$ {
+    location ~ ^/(explorare|despre|reguli|confidentialitate|termeni|ajutor)/?$ {
         try_files /$1/index.html =404;
         include snippets/media-security-headers.conf;
         add_header Cache-Control "no-cache" always;
@@ -204,6 +213,22 @@ server {
     location = /api/users/verify-email-change {
         access_log off;
         limit_req zone=media_auth burst=5 nodelay;
+        include snippets/media-api-proxy.conf;
+    }
+
+    # Every two-factor change verifies the password with Argon2.
+    location ~ ^/api/auth/two-factor(?:/.*)?$ {
+        limit_req zone=media_api burst=60 nodelay;
+        limit_req zone=media_step_up burst=5 nodelay;
+        include snippets/media-api-proxy.conf;
+    }
+
+    # Live hints: one long response per tab. The API sends a comment every 20
+    # seconds, inside the shared read timeout, and carries no private content.
+    location = /api/events {
+        limit_req zone=media_api burst=60 nodelay;
+        proxy_buffering off;
+        gzip off;
         include snippets/media-api-proxy.conf;
     }
 

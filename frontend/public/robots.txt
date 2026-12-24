@@ -1,4 +1,5 @@
-# Search indexing is allowed for the public application shell.
+# Search indexing is allowed for the public application shell. Profiles and posts
+# decide for themselves: crawlers must be able to read their X-Robots-Tag.
 User-agent: *
 Content-Signal: search=yes,ai-train=no,use=reference
 Allow: /
@@ -8,7 +9,12 @@ Disallow: /forgot-password
 Disallow: /reset-password
 Disallow: /verify-email
 Disallow: /verify-email-change
-Disallow: /profile/
+Disallow: /mesaje
+Disallow: /notificari
+Disallow: /salvate
+Disallow: /cereri
+Disallow: /siguranta
+Disallow: /moderare
 
 # Preserve the existing policy for model-training crawlers.
 User-agent: Amazonbot
@@ -42,3 +48,4 @@ User-agent: meta-externalagent
 Disallow: /
 
 Sitemap: https://media.micutu.com/sitemap.xml
+Sitemap: https://media.micutu.com/sitemap-community.xml

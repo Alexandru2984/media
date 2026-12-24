@@ -7,6 +7,7 @@ const guidelines = [
   ['Respectă oamenii', 'Nu publica amenințări, hărțuire, atacuri țintite sau conținut care încurajează ura împotriva unei persoane ori comunități. Dezacordul este firesc; abuzul nu este.'],
   ['Publică autentic', 'Nu impersona alte persoane, nu manipula artificial interacțiunile și nu folosi platforma pentru spam, fraude sau linkuri înșelătoare.'],
   ['Protejează datele personale', 'Nu distribui fără acord adrese, numere de telefon, documente, conversații private sau alte informații care pot pune pe cineva în pericol.'],
+  ['Ce urmează după o raportare', 'O persoană din echipa de moderare analizează raportarea. Decizia poate fi un avertisment, eliminarea conținutului sau suspendarea temporară a contului. Autorul primește motivul și o poate contesta o dată.'],
   ['Păstrează conținutul sigur', 'Nu încărca programe malițioase, materiale ilegale ori conținut destinat exploatării. Respectă drepturile de autor și publică doar ceea ce ai dreptul să distribui.'],
 ];
 

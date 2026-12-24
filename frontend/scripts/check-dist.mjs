@@ -5,16 +5,18 @@ import { fileURLToPath } from 'node:url';
 const frontendRoot = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const distRoot = resolve(frontendRoot, 'dist');
 const assetsRoot = resolve(distRoot, 'assets');
-const publicRoutes = ['', 'despre', 'reguli', 'confidentialitate', 'termeni', 'ajutor'];
+const publicRoutes = ['', 'explorare', 'despre', 'reguli', 'confidentialitate', 'termeni', 'ajutor'];
 const requiredRouteCopy = new Map([
-  ['confidentialitate', ['Stocare temporară în browser', 'Profiluri și linkuri publice', 'Linkuri de postare']],
+  ['confidentialitate', ['Stocare temporară în browser', 'Profiluri și linkuri publice', 'Linkuri de postare', 'Motoare de căutare', 'Nu sunt criptate cap la cap']],
+  ['termeni', ['suspendare temporară']],
   ['ajutor', ['Poți filtra notificările', '500 de notificări recente']],
 ]);
 const budgets = {
   entryJavaScript: 130_000,
   stylesheet: 85_000,
-  // Bounded optional profile/publishing modules; entry/CSS budgets stay fixed.
-  totalJavaScript: 310_000,
+  // Every route and optional panel together; only the entry is always loaded.
+  // Raised for messages, explore, polls, reactions, two-factor and appeals.
+  totalJavaScript: 400_000,
 };
 const requiredPwaIcons = [
   { src: '/icons/icon-192.png', size: 192, purpose: 'any' },

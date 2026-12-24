@@ -12,7 +12,7 @@ const rootEnd = '<!--media-app-root-end-->';
 const routes = [
   {
     path: '/',
-    lastModified: '2026-10-28',
+    lastModified: '2026-12-24',
     changeFrequency: 'daily',
     title: 'Media — conversații care contează',
     description: 'Descoperă o comunitate online pentru idei, imagini și conversații autentice. Creează gratuit un profil pe Media.',
@@ -20,9 +20,25 @@ const routes = [
     eyebrow: 'Comunitate independentă',
     heading: 'Un loc mai calm pentru idei, imagini și conversații autentice.',
     sections: [
-      ['Publică și conversează', 'Creează postări, distribuie imagini și participă la discuții într-o interfață rapidă și responsive.'],
+      ['Publică și conversează', 'Creează postări, sondaje și citate, distribuie imagini, răspunde în fire de discuție și trimite mesaje directe.'],
+      ['Descoperă subiecte', 'Pagina Explorează arată subiectele active și postările populare din conturile publice, fără să ai nevoie de cont.'],
       ['Alege-ți audiența', 'Folosește un profil public sau privat și controlează relațiile, blocările și preferințele de notificare.'],
       ['Păstrează controlul', 'Administrează sesiunile, exportă datele și folosește centrul privat de siguranță atunci când ai nevoie.'],
+    ],
+  },
+  {
+    path: '/explorare',
+    lastModified: '2026-12-24',
+    changeFrequency: 'daily',
+    title: 'Explorează postări și subiecte — Media',
+    description: 'Vezi postările populare și subiectele active din comunitatea Media, fără să ai nevoie de cont.',
+    schemaType: 'CollectionPage',
+    eyebrow: 'Explorează',
+    heading: 'Ce se discută acum pe Media.',
+    sections: [
+      ['Subiecte active', 'Hashtagurile folosite recent în postările publice, de la fotografie și rețete la tehnologie.'],
+      ['Postări populare', 'Conversațiile cu cele mai multe reacții și comentarii recente, numai din conturi publice.'],
+      ['Oameni de urmărit', 'După conectare primești sugestii de conturi pornind de la oamenii pe care îi urmărești deja.'],
     ],
   },
   {
@@ -42,7 +58,7 @@ const routes = [
   },
   {
     path: '/reguli',
-    lastModified: '2026-10-30',
+    lastModified: '2026-12-24',
     changeFrequency: 'monthly',
     title: 'Regulile comunității — Media',
     description: 'Regulile simple care păstrează comunitatea Media sigură, autentică și primitoare pentru toată lumea.',
@@ -53,11 +69,12 @@ const routes = [
       ['Respectă oamenii', 'Nu publica amenințări, hărțuire, atacuri țintite sau conținut care încurajează ura.'],
       ['Publică autentic', 'Nu impersona alte persoane și nu folosi platforma pentru spam, fraude sau linkuri înșelătoare.'],
       ['Protejează datele personale', 'Nu distribui fără acord informații care pot pune pe cineva în pericol.'],
+      ['Ce urmează după o raportare', 'O persoană analizează raportarea. Autorul primește motivul deciziei și o poate contesta o dată.'],
     ],
   },
   {
     path: '/confidentialitate',
-    lastModified: '2026-11-23',
+    lastModified: '2026-12-24',
     changeFrequency: 'monthly',
     title: 'Confidențialitate și date personale — Media',
     description: 'Află ce date prelucrează Media, cum sunt protejate și ce controale ai pentru vizibilitate, export și ștergere.',
@@ -67,8 +84,10 @@ const routes = [
     sections: [
       ['Date și scopuri', 'Media prelucrează date de cont, conținut, relații, sesiuni și evenimente de siguranță pentru a furniza și proteja serviciul.'],
       ['Vizibilitate', 'Conturile private limitează conținutul la proprietar și urmăritorii acceptați, iar raportările rămân private.'],
-      ['Profiluri și linkuri publice', 'Profilul de bază poate fi deschis fără autentificare, inclusiv pentru conturile private, dar nu intră în sitemap și are instrucțiuni de neindexare; preview-ul folosește imaginea generică Media.'],
-      ['Linkuri de postare', 'Postările au linkuri directe fără cache și fără indexare în motoare de căutare; serviciile externe pot păstra propriul preview după distribuire.'],
+      ['Profiluri și linkuri publice', 'Profilul de bază poate fi deschis fără autentificare, inclusiv pentru conturile private; preview-ul folosește imaginea generică Media.'],
+      ['Motoare de căutare', 'Implicit, profilul și postările cer să nu fie indexate. Un cont public poate permite indexarea din setări și o poate retrage oricând; postările cu avertisment rămân excluse.'],
+      ['Mesaje directe', 'Conversațiile sunt vizibile în aplicație numai participanților. Nu sunt criptate cap la cap, deci nu le folosi pentru parole sau documente.'],
+      ['Linkuri de postare', 'Postările au linkuri directe fără cache, iar accesul este verificat la fiecare deschidere; serviciile externe pot păstra propriul preview după distribuire.'],
       ['Stocare temporară în browser', 'Schițele păstrează textul și eticheta avertismentului în sessionStorage, separat per cont și filă, pentru maximum 24 de ore; imaginile și descrierile lor nu sunt incluse.'],
       ['Control și ștergere', 'Poți administra sesiunile și preferințele, descărca un export JSON și șterge permanent contul.'],
       ['Colecții private', 'Numele colecțiilor și încadrarea postărilor salvate sunt vizibile doar proprietarului, sunt incluse în export și se șterg odată cu contul.'],
@@ -77,7 +96,7 @@ const routes = [
   },
   {
     path: '/termeni',
-    lastModified: '2026-11-22',
+    lastModified: '2026-12-24',
     changeFrequency: 'monthly',
     title: 'Termeni de utilizare — Media',
     description: 'Condițiile clare pentru folosirea Media, publicarea conținutului, conduită, moderare și închiderea contului.',
@@ -87,12 +106,13 @@ const routes = [
     sections: [
       ['Conținutul tău', 'Rămâi responsabil pentru ceea ce publici și acorzi numai permisiunea tehnică necesară afișării conținutului.'],
       ['Conduită', 'Hărțuirea, impersonarea, frauda, spamul, accesul neautorizat și ocolirea controalelor nu sunt acceptate.'],
+      ['Moderare', 'Deciziile sunt luate de oameni și auditate: avertisment, eliminarea conținutului sau suspendare temporară, cu motiv și drept la o contestație.'],
       ['Închiderea contului', 'Îți poți exporta datele și șterge contul după o confirmare explicită protejată prin parolă.'],
     ],
   },
   {
     path: '/ajutor',
-    lastModified: '2026-11-23',
+    lastModified: '2026-12-24',
     changeFrequency: 'monthly',
     title: 'Ajutor și siguranța contului — Media',
     description: 'Ghid pentru conectare, profil privat, notificări, raportare, exportul datelor și ștergerea contului Media.',
@@ -101,7 +121,9 @@ const routes = [
     heading: 'Răspunsuri directe pentru contul și siguranța ta.',
     sections: [
       ['Acces la cont', 'Sesiunile folosesc cookie-uri HttpOnly. Dintr-o sesiune activă poți schimba parola și revoca dispozitivele necunoscute. Recuperarea necesită acces la adresa de email a contului.'],
-      ['Notificări', 'Inboxul funcționează independent de email. Poți filtra notificările după starea citită/necitită și după urmăriri, aprecieri sau comentarii. Vezi deschide postarea pentru aprecieri și comentarii. Poți marca o notificare din nou ca necitită sau o poți șterge. Marchează toate ca citite include notificările vizibile din afara filtrului, excluzând conturile blocate și silențiate. Inboxul păstrează până la 500 de notificări recente. Din setările profilului poți opri separat notificările viitoare.'],
+      ['Verificarea în doi pași', 'Poți cere la conectare și un cod dintr-o aplicație de autentificare. Codurile de recuperare funcționează o singură dată și îți păstrează accesul dacă pierzi telefonul.'],
+      ['Postări, sondaje și mesaje', 'Poți publica text, imagini, sondaje și citate, poți menționa oameni cu @ și subiecte cu #, iar din setări alegi cine îți poate trimite mesaje.'],
+      ['Notificări', 'Inboxul funcționează independent de email. Poți filtra notificările după starea citită/necitită și după urmăriri, aprecieri, comentarii sau mențiuni. Vezi deschide postarea sau comentariul respectiv. Poți marca o notificare din nou ca necitită sau o poți șterge. Marchează toate ca citite include notificările vizibile din afara filtrului, excluzând conturile blocate și silențiate. Inboxul păstrează până la 500 de notificări recente. Din setările profilului poți opri separat notificările viitoare.'],
       ['O postare în prim-plan', 'Poți fixa o singură postare proprie la începutul profilului. O alegere nouă o înlocuiește pe cea anterioară; vizibilitatea contului și ordinea cronologică a feedului rămân aceleași.'],
       ['Colecții private de postări salvate', 'Poți crea până la 30 de colecții cu nume de 1–60 de caractere. Fiecare salvare are o singură colecție opțională. Ștergerea colecției păstrează postările salvate, iar exportul include numele și încadrările private.'],
       ['Personalizează profilul', 'Poți adăuga opțional un nume afișat, pronume, o localitate și un website HTTPS. Aceste detalii sunt publice chiar pentru conturi private și pot fi șterse prin editare.'],
@@ -215,6 +237,10 @@ function renderRoute(shell, route) {
     <section class="public-section app-container" aria-label="Rezumatul paginii">
       <div class="guidelines-list">${staticSections}
       </div>
+      <nav class="footer-links" aria-label="Pagini publice">${routes.filter((other) => other.path !== route.path).map((other) => `
+        <a href="${other.path}">${escapeHtml(other.eyebrow)}</a>`).join('')}
+        <a href="/register">Creează un cont</a>
+      </nav>
     </section>
   </main>
 </div>${rootEnd}`;

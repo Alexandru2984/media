@@ -8,7 +8,8 @@ const sections = [
     items: [
       'Date de cont și profil: adresă de email, nume de utilizator, biografie, avatar și preferințe.',
       'Detalii opționale de profil: nume afișat, pronume, localitate și website. Sunt publice chiar dacă profilul este privat; le poți elimina prin editare, sunt incluse în export și se șterg odată cu contul.',
-      'Conținut și relații: postări, imagini și descrierile lor, comentarii, aprecieri, urmăritori, mesaje și elemente salvate.',
+      'Conținut și relații: postări, imagini și descrierile lor, sondaje și voturi, comentarii, reacții, urmăritori, mesaje și elemente salvate.',
+      'Verificarea în doi pași, dacă o activezi: secretul aplicației de autentificare este păstrat criptat, iar codurile de recuperare numai sub formă de hash.',
       'Colecții private: numele colecțiilor și încadrarea postărilor salvate sunt vizibile doar proprietarului, sunt incluse în export și se șterg odată cu contul.',
       'Siguranță: sesiuni, evenimente de securitate, blocări, silențieri, raportări și audit de moderare.',
       'Date tehnice limitate: identificator de cerere, metodă, cale, stare și durată; corpurile, parolele și query string-urile nu intră în jurnalul aplicației.',
@@ -22,17 +23,33 @@ const sections = [
   {
     id: 'vizibilitate',
     title: 'Cine poate vedea conținutul',
-    paragraphs: ['Identitatea de bază a profilului rămâne descoperibilă, însă un cont privat limitează postările, imaginile, comentariile și listele sociale la proprietar și urmăritorii acceptați. Blocarea se aplică pe suprafețele autentificate, iar raportările și controalele de siguranță sunt private. Mesajele nu sunt pagini publice.'],
+    paragraphs: ['Identitatea de bază a profilului rămâne descoperibilă, însă un cont privat limitează postările, imaginile, comentariile și listele sociale la proprietar și urmăritorii acceptați. Blocarea se aplică pe suprafețele autentificate, iar raportările și controalele de siguranță sunt private. Într-un sondaj se văd numai totalurile; interfața nu arată cine cum a votat.'],
+  },
+  {
+    id: 'mesaje',
+    title: 'Mesaje directe',
+    paragraphs: ['O conversație este vizibilă în aplicație numai celor doi participanți. Mesajele nu sunt criptate cap la cap: sunt transmise prin HTTPS și stocate în baza de date a serviciului, deci nu le folosi pentru parole, documente sau alte secrete. Centrul de moderare nu afișează conversațiile private.'],
+    items: [
+      'Alegi din setări cine îți poate scrie: oricine, numai conturile pe care le urmărești sau nimeni.',
+      'Când ștergi un mesaj trimis, acesta dispare pentru ambii participanți.',
+      'Celălalt participant vede dacă ultimul său mesaj a fost citit.',
+      'Conversațiile sunt incluse în exportul tău și se șterg odată cu contul.',
+    ],
+  },
+  {
+    id: 'motoare-cautare',
+    title: 'Apariția în motoarele de căutare',
+    paragraphs: ['Implicit, profilul și postările tale cer motoarelor de căutare să nu le indexeze. Din Setări → Confidențialitate poți permite indexarea; se aplică numai unui cont public, iar postările cu avertisment de conținut rămân excluse. Dacă o oprești sau treci contul în privat, paginile ies din sitemap și cer din nou să nu fie indexate, însă un motor de căutare poate avea nevoie de timp pentru a elimina rezultatele deja afișate.'],
   },
   {
     id: 'profiluri-publice',
     title: 'Profiluri și linkuri publice',
-    paragraphs: ['Pagina de bază a profilului poate fi deschisă fără autentificare și afișează numele de utilizator, biografia, avatarul, data aproximativă a înscrierii și numerele de postări, urmăritori și urmăriri. Setarea de cont privat protejează postările și listele sociale, dar nu ascunde această identitate de bază. Media nu include profilurile în sitemap și solicită motoarelor de căutare să nu le indexeze sau arhiveze. Un link distribuit poate fi procesat de un serviciu extern conform propriilor politici; preview-ul Media folosește imaginea generică a platformei, nu avatarul.'],
+    paragraphs: ['Pagina de bază a profilului poate fi deschisă fără autentificare și afișează numele de utilizator, biografia, avatarul, data aproximativă a înscrierii și numerele de postări, urmăritori și urmăriri. Setarea de cont privat protejează postările și listele sociale, dar nu ascunde această identitate de bază. Profilul intră în sitemap și poate fi indexat numai dacă ai permis asta din setări. Un link distribuit poate fi procesat de un serviciu extern conform propriilor politici; preview-ul Media folosește imaginea generică a platformei, nu avatarul.'],
   },
   {
     id: 'linkuri-postari',
     title: 'Linkuri de distribuire pentru postări',
-    paragraphs: ['Fiecare postare are un link direct. Pentru un cont public, linkul și preview-ul său pot fi deschise fără autentificare; pentru un cont privat, accesul rămâne limitat la proprietar și urmăritorii acceptați. Media verifică vizibilitatea, blocările, ascunderea și existența postării la fiecare acces și nu permite indexarea acestor pagini în motoare de căutare. Dacă distribui linkul într-un serviciu extern, acel serviciu poate genera și păstra propriul preview conform politicilor sale; trecerea contului în privat sau ștergerea oprește accesul nou prin Media, dar nu poate șterge copiile deja create în afara platformei.'],
+    paragraphs: ['Fiecare postare are un link direct. Pentru un cont public, linkul și preview-ul său pot fi deschise fără autentificare; pentru un cont privat, accesul rămâne limitat la proprietar și urmăritorii acceptați. Media verifică vizibilitatea, blocările, ascunderea și existența postării la fiecare acces. Dacă distribui linkul într-un serviciu extern, acel serviciu poate genera și păstra propriul preview conform politicilor sale; trecerea contului în privat sau ștergerea oprește accesul nou prin Media, dar nu poate șterge copiile deja create în afara platformei.'],
   },
   {
     id: 'furnizori',
@@ -58,7 +75,7 @@ const sections = [
   {
     id: 'controale',
     title: 'Controalele tale',
-    paragraphs: ['Din setările profilului poți administra sesiunile, parola, emailul, vizibilitatea contului și preferințele de notificare. Poți descărca o copie JSON protejată prin parolă și poți șterge permanent contul prin confirmare dublă. Centrul de siguranță oferă acces la raportări, silențieri și postări ascunse. Nu publica date personale în issue-uri GitHub publice.'],
+    paragraphs: ['Din setările profilului poți administra sesiunile, parola, emailul, verificarea în doi pași, vizibilitatea contului, cine îți poate scrie și preferințele de notificare. Poți descărca o copie JSON protejată prin parolă și poți șterge permanent contul prin confirmare dublă. Centrul de siguranță oferă acces la raportări, decizii de moderare, silențieri și postări ascunse. Nu publica date personale în issue-uri GitHub publice.'],
   },
 ];
 
@@ -71,7 +88,7 @@ export default function Privacy() {
       eyebrow="Confidențialitate"
       title="Datele tale trebuie să rămână explicabile și controlabile."
       introduction="Această pagină descrie practicile tehnice observabile ale platformei și limitele care mai trebuie formalizate. Preferăm precizia în locul promisiunilor vagi."
-      updatedAt="23 noiembrie 2026"
+      updatedAt="24 decembrie 2026"
       sections={sections}
       notice={{ title: 'Controlul contului', copy: 'Revizuiește vizibilitatea profilului, sesiunile active și datele de contact din setări. Păstrează accesul la adresa de email asociată contului.' }}
       callout={{

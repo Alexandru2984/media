@@ -19,7 +19,7 @@ const sections = [
   {
     id: 'moderare',
     title: 'Raportare și moderare',
-    paragraphs: ['Utilizatorii pot raporta conturi, postări și comentarii. Moderatorii pot tria și documenta raportările, însă fluxul actual nu șterge automat conținut și nu suspendă automat conturi. Orice viitoare măsură de aplicare trebuie separată, autorizată și auditată. Raportările false sau abuzive pot fi limitate.'],
+    paragraphs: ['Utilizatorii pot raporta conturi, postări și comentarii. O decizie este luată întotdeauna de o persoană din echipa de moderare, nu automat. Ea poate însemna un avertisment, eliminarea conținutului raportat sau suspendarea temporară a contului; fiecare decizie este auditată. Autorul primește motivul în Centrul de siguranță și o poate contesta o singură dată. Un cont suspendat își poate citi, exporta și șterge datele, dar nu poate publica. Raportările false sau abuzive pot fi limitate.'],
   },
   {
     id: 'disponibilitate',
@@ -41,8 +41,8 @@ export default function Terms() {
       canonicalPath="/termeni"
       eyebrow="Termeni de utilizare"
       title="Reguli clare pentru un produs construit responsabil."
-      introduction="Aceste condiții descriu relația practică dintre platformă și membrii săi. Nu extind capabilitățile de moderare dincolo de ceea ce produsul poate face astăzi."
-      updatedAt="22 noiembrie 2026"
+      introduction="Aceste condiții descriu relația practică dintre platformă și membrii săi. Descriu numai ceea ce produsul face astăzi."
+      updatedAt="24 decembrie 2026"
       sections={sections}
       callout={{
         eyebrow: 'Standard comun',
