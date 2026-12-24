@@ -41,9 +41,9 @@ def check_profile_details(base, ids, tokens, sql, database, environment, root, l
     request("PUT", update, {"bio": "Wrong origin"}, origin="https://untrusted.example.invalid", expected=403)
     request("PUT", update, {}, expected=400)
     details = {"display_name": 'Mara & <cărți> "noi"', "pronouns": "ea/ei", "location": "București", "website_url": "HTTPS://EXAMPLE.COM:443/portofoliu?a=1&b=2"}
-    request("PUT", update, {"username": "Profile fixture", "bio": "Profil editat", "profile_details": details})
+    request("PUT", update, {"username": "profile.fixture", "bio": "Profil editat", "profile_details": details})
     profile = request("GET", path, viewer=None)
-    assert profile["username"] == "Profile fixture" and profile["bio"] == "Profil editat"
+    assert profile["username"] == "profile.fixture" and profile["bio"] == "Profil editat"
     assert profile["display_name"] == details["display_name"]
     assert profile["website_url"] == "https://example.com/portofoliu?a=1&b=2"
     request("PUT", update, {"bio": "Payload vechi"})

@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{MySql, Transaction};
 use url::{Host, Url};
 
+use crate::validation::{contains_deceptive_characters, has_visible_character};
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileDetailsInput {
@@ -16,7 +18,11 @@ fn clean_line(value: Option<String>, maximum: usize) -> Result<Option<String>, S
     let Some(value) = value else {
         return Ok(None);
     };
-    if value.chars().any(char::is_control) || value.trim().chars().count() > maximum {
+    if value.chars().any(char::is_control)
+        || contains_deceptive_characters(&value)
+        || (!value.trim().is_empty() && !has_visible_character(&value))
+        || value.trim().chars().count() > maximum
+    {
         return Err(StatusCode::BAD_REQUEST);
     }
     Ok((!value.trim().is_empty()).then(|| value.trim().to_owned()))

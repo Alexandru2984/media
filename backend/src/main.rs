@@ -4,6 +4,7 @@ mod email;
 mod events;
 mod handlers;
 mod health;
+mod limits;
 mod media;
 mod messages;
 mod models;

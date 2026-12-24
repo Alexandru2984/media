@@ -6,7 +6,7 @@ import time
 import urllib.error
 import urllib.request
 
-from stack import Client, disposable_stack
+from stack import PASSWORD, Client, disposable_stack
 
 
 def check_messages(stack):
@@ -92,7 +92,6 @@ def check_messages(stack):
     bogdan.post("/messages", {"receiver_id": ana.id, "content": "conversația existentă rămâne"})
     stack.sql("DELETE FROM users WHERE username LIKE 'dm_bulk_%'")
 
-    from stack import PASSWORD
     exported = carla.post("/users/me/export", {"password": PASSWORD})
     assert exported["format_version"] == 13 and exported["settings"] == {"message_policy": "nobody", "search_indexing": False}
     assert len(exported["messages"]) == 3
@@ -143,7 +142,100 @@ def check_events(stack):
             stream.close()
 
 
-CHECKS = [check_messages, check_events]
+def check_identity(stack):
+    guest = stack.anonymous()
+    account = {"username": "id_ana", "email": "id_ana@example.invalid", "password": PASSWORD}
+    for change in ({"username": "ab"}, {"username": "ana pop"}, {"username": "\u0430na.pop"}, {"username": "ana\u200b"}, {"username": "Admin"},
+                   {"password": "aaaaaaaaaaaa"}, {"password": "Password2026!"}, {"password": "id_ana123456"}, {"password": "123456789012"}):
+        guest.post("/auth/register", {**account, **change}, 400)
+    ana = stack.member("id_ana")
+    guest.post("/auth/register", {**account, "email": "other@example.invalid", "username": "ID_ANA"}, 409)
+    assert stack.sql("SELECT COUNT(*) FROM email_tokens WHERE token_type='verification'") == "1"
+
+    # A username from before the current rules keeps working until it is changed.
+    stack.sql(f"UPDATE users SET username='Ana Veche' WHERE id='{ana.id}'")
+    ana.put("/users/me/profile", {"username": "Ana Veche", "bio": "păstrat"})
+    ana.put("/users/me/profile", {"username": "Ana Nouă"}, 400)
+    ana.put("/users/me/profile", {"username": "ana.noua"})
+    details = {"display_name": None, "pronouns": None, "location": None, "website_url": None}
+    for name in ("Ana\u202eadmin", "\u200d\u200d", "a\u3164b"):
+        ana.put("/users/me/profile", {"profile_details": {**details, "display_name": name}}, 400)
+    ana.put("/users/me/profile", {"profile_details": {**details, "display_name": "Ana Ștefan 👩\u200d💻"}})
+
+    # Mail budgets: verification is explicit, recovery stays indistinguishable.
+    tokens = lambda kind: stack.sql(f"SELECT COUNT(*) FROM email_tokens WHERE user_id='{ana.id}' AND token_type='{kind}'")
+    answers = {str(guest.post("/auth/forgot-password", {"email": address})) for address in ["id_ana@example.invalid"] * 5 + ["nimeni@example.invalid"]}
+    assert len(answers) == 1 and tokens("password_reset") == "3"
+    for expected in (500, 500, 429):  # The fixture mail host never resolves.
+        ana.post("/auth/send-verification", {}, expected)
+    assert tokens("verification") == "3"
+    for index, expected in enumerate((500, 500, 500, 429)):
+        ana.post("/users/me/change-email", {"new_email": f"nou{index}@example.invalid", "password": PASSWORD}, expected)
+
+    # Failed passwords are bounded per account, on every entry point together.
+    login = lambda email, password, expected: guest.post("/auth/login", {"email": email, "password": password}, expected)
+    for index in range(20):
+        if index % 4:
+            login("id_ana@example.invalid", "parolă greșită", 401)
+        else:
+            ana.post("/users/me/export", {"password": "parolă greșită"}, 401)
+        login("nimeni@example.invalid", "parolă greșită", 401)
+    login("id_ana@example.invalid", PASSWORD, 429)
+    login("nimeni@example.invalid", PASSWORD, 429)
+    ana.post("/users/me/export", {"password": PASSWORD}, 429)
+    ana.get("/auth/me")
+    assert [event["event_type"] for event in ana.get("/auth/security-events")["events"]].count("login_throttled") == 1
+    other = stack.member("id_other")
+    login("id_other@example.invalid", PASSWORD, 200)
+    # A completed recovery proves ownership and lifts the lockout.
+    secret = "R" * 48
+    stack.sql(f"INSERT INTO email_tokens (id,user_id,token,token_type,expires_at) VALUES (UUID(),'{ana.id}',SHA2('{secret}',256),'password_reset',UTC_TIMESTAMP()+INTERVAL 1 HOUR)")
+    guest.post("/auth/reset-password", {"token": secret, "password": "parolaparola1"}, 400)
+    guest.post("/auth/reset-password", {"token": secret, "password": "Altă frază lungă 2026"})
+    login("id_ana@example.invalid", "Altă frază lungă 2026", 200)
+
+    # Publishing budgets.
+    post = other.post("/posts", {"content": "prima"})
+    stack.sql(f"INSERT INTO posts (id,user_id,content,created_at) SELECT UUID(),'{other.id}','buget',UTC_TIMESTAMP() FROM seq_1_to_10")
+    other.post("/posts", {"content": "x"}, 429)
+    stack.sql(f"INSERT INTO comments (id,post_id,user_id,content,created_at) SELECT UUID(),'{post['id']}','{other.id}','buget',UTC_TIMESTAMP() FROM seq_1_to_20")
+    other.post(f"/posts/{post['id']}/comments", {"content": "x"}, 429)
+
+
+def check_lock_order(stack):
+    """Concurrent likes, comments, follows and account deletion never deadlock."""
+    members = [stack.member(f"lock_{index}") for index in range(6)]
+    posts = [member.post("/posts", {"content": f"postare {member.name}"})["id"] for member in members]
+    problems = []
+
+    def work(member, offset):
+        for step in range(18):
+            post = posts[(offset + step) % len(posts)]
+            target = members[(offset + step) % len(members)]
+            for call in (lambda: member.post(f"/posts/{post}/like", {}, (200, 401, 404)),
+                         lambda: member.post(f"/posts/{post}/save", {}, (200, 401, 404)),
+                         lambda: target is not member and member.put(f"/users/{target.id}/follow", expected=(200, 401, 404))):
+                try:
+                    call()
+                except AssertionError as error:
+                    problems.append(str(error))
+        if offset >= 4:
+            try:
+                member.delete("/users/me", {"password": PASSWORD, "confirmation": "STERGE CONTUL"})
+            except AssertionError as error:
+                problems.append(str(error))
+
+    threads = [threading.Thread(target=work, args=(member, index)) for index, member in enumerate(members)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(40)
+    assert not problems, problems[:3]
+    drift = stack.sql("SELECT COUNT(*) FROM posts p WHERE likes_count<>(SELECT COUNT(*) FROM likes l WHERE l.post_id=p.id)")
+    assert drift == "0", "like counters drifted"
+
+
+CHECKS = [check_messages, check_events, check_identity, check_lock_order]
 
 
 def main():
@@ -155,7 +247,8 @@ def main():
                 check(stack)
                 print(f"{check.__name__}={stack.checks - before}; passed; {time.monotonic() - started:.1f}s", flush=True)
         except BaseException:
-            print(stack.logs()[-2500:], file=sys.stderr)
+            errors = [line for line in stack.logs().splitlines() if '"ERROR"' in line and "delivery failed" not in line]
+            print("\n".join(line[:400] for line in errors[-6:]), file=sys.stderr)
             raise
         # Streams must not hold the process open during a restart.
         holder = Client(stack)

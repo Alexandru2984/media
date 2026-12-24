@@ -6,7 +6,7 @@ use axum::{
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{json, Value};
-use sqlx::{query, query_as, query_scalar, MySql, MySqlPool, QueryBuilder};
+use sqlx::{query, query_as, query_scalar, Connection, Executor, MySql, MySqlPool, QueryBuilder};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -17,6 +17,10 @@ use crate::{
     },
     email::EmailService,
     events::{publish, Signal},
+    limits::{
+        clear_credential_failures, credential_attempt_allowed, email_budget_allows,
+        enforce_creation_budget, record_credential_failure, Creation, EmailToken,
+    },
     messages::CAN_MESSAGE,
     models::*,
     notifications::{delete_notification_event, upsert_notification, NotificationKind},
@@ -37,7 +41,7 @@ use crate::{
     uploads::{process_uploaded_image, ImageProcessingError, ImagePurpose},
     validation::{
         bounded_text_is_valid, email_change_address_is_valid, email_is_valid, image_alt_is_valid,
-        one_time_token_is_valid, password_is_safe_to_verify, password_is_valid,
+        one_time_token_is_valid, password_is_safe_to_verify, password_is_strong, password_is_valid,
         search_query_is_valid, stored_image_path_belongs_to_user, username_is_valid,
         MAXIMUM_BIO_CHARACTERS, MAXIMUM_COMMENT_CHARACTERS, MAXIMUM_POST_CHARACTERS,
     },
@@ -498,11 +502,34 @@ pub(crate) async fn profile_content_is_visible(
     Ok(true)
 }
 
-async fn can_interact_with_user(
-    transaction: &mut sqlx::Transaction<'_, MySql>,
+/// Locks both accounts by id and then the post, so interactions, relationship
+/// changes and account deletion always take these rows in the same order.
+/// Returns the post author after checking that `viewer_id` may interact.
+///
+/// The author is read before the transaction starts: a plain read inside it
+/// would freeze the snapshot before the locks are held and miss a fresh block.
+pub(crate) async fn begin_post_interaction(
+    pool: &MySqlPool,
     viewer_id: &str,
-    target_user_id: &str,
-) -> Result<bool, StatusCode> {
+    post_id: &str,
+) -> Result<(sqlx::Transaction<'static, MySql>, String), StatusCode> {
+    let internal = |error: sqlx::Error| {
+        tracing::error!(error = %error, "failed to lock post interaction");
+        StatusCode::INTERNAL_SERVER_ERROR
+    };
+    let author_id: String = query_scalar("SELECT user_id FROM posts WHERE id = ?")
+        .bind(post_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let mut transaction = pool.begin().await.map_err(internal)?;
+    query("SELECT id FROM users WHERE id IN (?, ?) ORDER BY id FOR UPDATE")
+        .bind(viewer_id)
+        .bind(&author_id)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(internal)?;
     let access = query_as::<_, UserContentAccess>(
         "SELECT (u.is_private <> 0) AS is_private,
                 EXISTS(
@@ -517,23 +544,23 @@ async fn can_interact_with_user(
                     SELECT 1 FROM user_blocks
                     WHERE blocker_id = u.id AND blocked_id = ?
                 ) AS blocked_by
-         FROM users u
-         WHERE u.id = ?
+         FROM posts p
+         INNER JOIN users u ON u.id = p.user_id
+         WHERE p.id = ?
          FOR UPDATE",
     )
     .bind(viewer_id)
     .bind(viewer_id)
     .bind(viewer_id)
-    .bind(target_user_id)
-    .fetch_optional(&mut **transaction)
+    .bind(post_id)
+    .fetch_optional(&mut *transaction)
     .await
-    .map_err(|error| {
-        tracing::error!(error = %error, "failed to lock private content policy");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?
+    .map_err(internal)?
     .ok_or(StatusCode::NOT_FOUND)?;
-
-    Ok(access.can_view(viewer_id == target_user_id))
+    if !access.can_view(viewer_id == author_id) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok((transaction, author_id))
 }
 
 fn post_media_path_is_valid(path: &str) -> bool {
@@ -636,12 +663,14 @@ async fn reauthenticate_user(
         })?
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
+    credential_attempt_allowed(&user.id)?;
     let verification = verify_password(password, &user.password_hash)
         .await
         .map_err(|error| {
             tracing::error!(error = %error, "sensitive-action password verification failed");
             StatusCode::INTERNAL_SERVER_ERROR
         })?;
+    note_password_check(pool, &user.id, verification.valid).await;
     if !verification.valid {
         return Err(StatusCode::UNAUTHORIZED);
     }
@@ -665,6 +694,7 @@ pub async fn register(
     if !password_is_valid(&payload.password)
         || !username_is_valid(&username)
         || !email_is_valid(&email)
+        || !password_is_strong(&payload.password, &username, &email)
         || bio
             .as_deref()
             .is_some_and(|bio| !bounded_text_is_valid(bio, 0, MAXIMUM_BIO_CHARACTERS))
@@ -672,14 +702,26 @@ pub async fn register(
         return Err(StatusCode::BAD_REQUEST);
     }
 
+    let email_service = EmailService::new().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let user_id = Uuid::new_v4().to_string();
     let password_hash = hash_password(&payload.password)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
     let now = Utc::now();
+    let storage_error = |error: sqlx::Error| {
+        if error
+            .as_database_error()
+            .is_some_and(|error| error.is_unique_violation())
+        {
+            StatusCode::CONFLICT
+        } else {
+            tracing::error!(error = %error, "failed to store new account");
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    };
 
-    let result = query(
+    let mut transaction = pool.begin().await.map_err(storage_error)?;
+    query(
         "INSERT INTO users (id, username, email, password_hash, email_verified, bio, created_at, updated_at)
          VALUES (?, ?, ?, ?, 0, ?, ?, ?)"
     )
@@ -690,70 +732,126 @@ pub async fn register(
     .bind(&bio)
     .bind(now)
     .bind(now)
-    .execute(&pool)
-    .await;
+    .execute(&mut *transaction)
+    .await
+    .map_err(storage_error)?;
+    let verification_token = store_email_token(
+        &mut transaction,
+        &user_id,
+        EmailToken::Verification,
+        None,
+        chrono::Duration::hours(24),
+    )
+    .await?;
+    transaction.commit().await.map_err(storage_error)?;
 
-    match result {
-        Ok(_) => {
-            // Generate verification token
-            let verification_token = generate_one_time_token();
-            let stored_verification_token = hash_one_time_token(&verification_token);
-
-            let token_id = Uuid::new_v4().to_string();
-            let expires_at = Utc::now() + chrono::Duration::hours(24);
-
-            // Save verification token to database
-            let _ = query(
-                "INSERT INTO email_tokens (id, user_id, token, token_type, expires_at)
-                 VALUES (?, ?, ?, 'verification', ?)",
+    // Delivery problems must not undo a valid registration.
+    let email_for_delivery = email.clone();
+    let username_for_delivery = username.clone();
+    tokio::spawn(async move {
+        if let Err(error) = email_service
+            .send_verification_email(
+                &email_for_delivery,
+                &username_for_delivery,
+                &verification_token,
             )
-            .bind(&token_id)
-            .bind(&user_id)
-            .bind(&stored_verification_token)
-            .bind(expires_at)
-            .execute(&pool)
-            .await;
-
-            // Send verification email (don't block registration if email fails)
-            let email_service =
-                EmailService::new().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            let email_for_delivery = email.clone();
-            let username_for_delivery = username.clone();
-            tokio::spawn(async move {
-                let result = email_service
-                    .send_verification_email(
-                        &email_for_delivery,
-                        &username_for_delivery,
-                        &verification_token,
-                    )
-                    .await;
-
-                if let Err(e) = result {
-                    tracing::error!(error = %e, "verification email delivery failed");
-                }
-            });
-
-            let token = issue_session(&pool, &user_id)
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            record_security_event(&pool, &user_id, SecurityEventKind::AccountCreated).await;
-
-            authenticated_response(
-                &token,
-                json!({
-                    "user": {
-                        "id": user_id,
-                        "username": username,
-                        "email": email,
-                        "bio": bio,
-                        "avatar_url": null,
-                        "is_private": false,
-                        "role": "user"
-                    }
-                }),
-            )
+            .await
+        {
+            tracing::error!(error = %error, "verification email delivery failed");
         }
-        Err(_) => Err(StatusCode::CONFLICT),
+    });
+
+    let token = issue_session(&pool, &user_id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    record_security_event(&pool, &user_id, SecurityEventKind::AccountCreated).await;
+
+    authenticated_response(
+        &token,
+        json!({
+            "user": {
+                "id": user_id,
+                "username": username,
+                "email": email,
+                "bio": bio,
+                "avatar_url": null,
+                "is_private": false,
+                "role": "user"
+            }
+        }),
+    )
+}
+
+/// Stores only the digest and returns the secret for delivery.
+async fn store_email_token(
+    transaction: &mut sqlx::Transaction<'_, MySql>,
+    user_id: &str,
+    kind: EmailToken,
+    new_email: Option<&str>,
+    lifetime: chrono::Duration,
+) -> Result<String, StatusCode> {
+    let token = generate_one_time_token();
+    let digest = hash_one_time_token(&token);
+    let now = Utc::now();
+    query(
+        "INSERT INTO email_tokens (id, user_id, token, token_type, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(user_id)
+    .bind(match new_email {
+        Some(new_email) => format!("{digest}:{new_email}"),
+        None => digest,
+    })
+    .bind(kind.as_str())
+    .bind(now + lifetime)
+    .bind(now)
+    .execute(&mut **transaction)
+    .await
+    .map_err(|error| {
+        tracing::error!(error = %error, "failed to store email token");
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
+    Ok(token)
+}
+
+/// Returns None when the account already used its email budget.
+async fn budgeted_email_token(
+    pool: &MySqlPool,
+    user_id: &str,
+    kind: EmailToken,
+    new_email: Option<&str>,
+    lifetime: chrono::Duration,
+) -> Result<Option<String>, StatusCode> {
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    query_scalar::<_, String>("SELECT id FROM users WHERE id = ? FOR UPDATE")
+        .bind(user_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let token = if email_budget_allows(&mut transaction, user_id, kind).await? {
+        Some(store_email_token(&mut transaction, user_id, kind, new_email, lifetime).await?)
+    } else {
+        None
+    };
+    transaction
+        .commit()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(token)
+}
+
+/// Counts a password check against the account's failure budget. Callers first
+/// ask `credential_attempt_allowed`, so a locked account costs no hashing.
+async fn note_password_check(pool: &MySqlPool, user_id: &str, valid: bool) {
+    if valid {
+        clear_credential_failures(user_id);
+    } else if record_credential_failure(user_id) {
+        record_security_event(pool, user_id, SecurityEventKind::LoginThrottled).await;
     }
 }
 
@@ -775,13 +873,19 @@ pub async fn login(
     let Some(user) = user else {
         // Keep valid-but-unknown accounts on the same memory-hard path as a
         // wrong password, so account discovery does not gain a cheap oracle.
+        let key = email.to_lowercase();
+        credential_attempt_allowed(&key)?;
         spend_password_work(&payload.password)
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        record_credential_failure(&key);
         return Err(StatusCode::UNAUTHORIZED);
     };
 
-    if !verify_and_upgrade_password(&pool, &user, &payload.password).await? {
+    credential_attempt_allowed(&user.id)?;
+    let is_valid = verify_and_upgrade_password(&pool, &user, &payload.password).await?;
+    note_password_check(&pool, &user.id, is_valid).await;
+    if !is_valid {
         return Err(StatusCode::UNAUTHORIZED);
     }
 
@@ -1893,10 +1997,18 @@ pub async fn export_account_data(
     let authenticated_session = get_authenticated_session(&pool, &headers).await?;
     let user =
         reauthenticate_user(&pool, &authenticated_session.user_id, &payload.password).await?;
-    let mut transaction = pool.begin().await.map_err(|error| {
+    // Many reads must describe one moment, unlike the rest of the API. The
+    // isolation level applies only to the next transaction on this connection.
+    let snapshot_error = |error: sqlx::Error| {
         tracing::error!(error = %error, "failed to begin account export transaction");
         StatusCode::INTERNAL_SERVER_ERROR
-    })?;
+    };
+    let mut connection = pool.acquire().await.map_err(snapshot_error)?;
+    connection
+        .execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .await
+        .map_err(snapshot_error)?;
+    let mut transaction = connection.begin().await.map_err(snapshot_error)?;
 
     let current_password_hash: Option<String> =
         query_scalar("SELECT password_hash FROM users WHERE id = ? FOR UPDATE")
@@ -2461,6 +2573,7 @@ pub async fn create_post(
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
 
+    enforce_creation_budget(&mut transaction, &user_id, Creation::Post).await?;
     query(
         "INSERT INTO posts (id, user_id, content, image_url, image_alt, content_warning, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -2743,27 +2856,11 @@ pub async fn like_post(
     let user_id = get_current_user(&pool, &headers).await?;
     let like_id = Uuid::new_v4().to_string();
     let now = Utc::now();
-    let mut transaction = pool
-        .begin()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    // Lock the post so concurrent toggles cannot race the denormalized counter.
-    let post_author_id: Option<String> =
-        query_scalar("SELECT user_id FROM posts WHERE id = ? FOR UPDATE")
-            .bind(&post_id)
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let post_author_id = post_author_id.ok_or(StatusCode::NOT_FOUND)?;
-    if post_author_id != user_id
-        && !can_interact_with_user(&mut transaction, &user_id, &post_author_id).await?
-    {
-        return Err(StatusCode::FORBIDDEN);
-    }
+    let (mut transaction, post_author_id) =
+        begin_post_interaction(&pool, &user_id, &post_id).await?;
 
     let existing_like: Option<String> =
-        query_scalar("SELECT id FROM likes WHERE post_id = ? AND user_id = ? FOR UPDATE")
+        query_scalar("SELECT id FROM likes WHERE post_id = ? AND user_id = ?")
             .bind(&post_id)
             .bind(&user_id)
             .fetch_optional(&mut *transaction)
@@ -2849,39 +2946,11 @@ pub async fn save_post(
     headers: HeaderMap,
 ) -> Result<Json<Value>, StatusCode> {
     let user_id = get_current_user(&pool, &headers).await?;
-    let mut transaction = pool
-        .begin()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    // Collection assignment/hide/account deletion lock the saving account.
-    // Take that lock before the post/bookmark so an unsave cannot race an
-    // assignment's FK checks in the reverse order.
-    query_scalar::<_, String>("SELECT id FROM users WHERE id = ? FOR UPDATE")
-        .bind(&user_id)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-
-    // The post lock serializes concurrent toggles and guarantees that the
-    // foreign-key target remains present until this transaction completes.
-    let post_author_id: Option<String> =
-        query_scalar("SELECT user_id FROM posts WHERE id = ? FOR UPDATE")
-            .bind(&post_id)
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let post_author_id = post_author_id.ok_or(StatusCode::NOT_FOUND)?;
-    if post_author_id != user_id
-        && !can_interact_with_user(&mut transaction, &user_id, &post_author_id).await?
-    {
-        return Err(StatusCode::FORBIDDEN);
-    }
+    let (mut transaction, _) = begin_post_interaction(&pool, &user_id, &post_id).await?;
 
     let already_saved: Option<String> = query_scalar(
         "SELECT user_id FROM saved_posts
-         WHERE user_id = ? AND post_id = ? FOR UPDATE",
+         WHERE user_id = ? AND post_id = ?",
     )
     .bind(&user_id)
     .bind(&post_id)
@@ -3055,23 +3124,9 @@ pub async fn create_comment(
 
     let comment_id = Uuid::new_v4().to_string();
     let now = Utc::now();
-    let mut transaction = pool
-        .begin()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    let post_author_id: Option<String> =
-        query_scalar("SELECT user_id FROM posts WHERE id = ? FOR UPDATE")
-            .bind(&post_id)
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let post_author_id = post_author_id.ok_or(StatusCode::NOT_FOUND)?;
-    if post_author_id != user_id
-        && !can_interact_with_user(&mut transaction, &user_id, &post_author_id).await?
-    {
-        return Err(StatusCode::FORBIDDEN);
-    }
+    let (mut transaction, post_author_id) =
+        begin_post_interaction(&pool, &user_id, &post_id).await?;
+    enforce_creation_budget(&mut transaction, &user_id, Creation::Comment).await?;
 
     query(
         "INSERT INTO comments (id, post_id, user_id, content, created_at, updated_at)
@@ -3212,12 +3267,9 @@ pub async fn update_profile(
         .map(|avatar_url| avatar_url.trim().to_owned());
     let avatar_filename_prefix = format!("{}_", user_id);
 
-    if username
+    if bio
         .as_deref()
-        .is_some_and(|username| !username_is_valid(username))
-        || bio
-            .as_deref()
-            .is_some_and(|bio| !bounded_text_is_valid(bio, 0, MAXIMUM_BIO_CHARACTERS))
+        .is_some_and(|bio| !bounded_text_is_valid(bio, 0, MAXIMUM_BIO_CHARACTERS))
         || avatar_url.as_deref().is_some_and(|path| {
             !stored_image_path_belongs_to_user(path, "/uploads/avatars/", &avatar_filename_prefix)
         })
@@ -3229,12 +3281,21 @@ pub async fn update_profile(
         .begin()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    query_scalar::<_, String>("SELECT id FROM users WHERE id = ? FOR UPDATE")
-        .bind(&user_id)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let current_username: String =
+        query_scalar("SELECT username FROM users WHERE id = ? FOR UPDATE")
+            .bind(&user_id)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+            .ok_or(StatusCode::UNAUTHORIZED)?;
+    // A name chosen before the current rules never blocks other edits.
+    let username = username.filter(|username| *username != current_username);
+    if username
+        .as_deref()
+        .is_some_and(|username| !username_is_valid(username))
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
     let mut builder = QueryBuilder::<MySql>::new("UPDATE users SET ");
     {
         let mut updates = builder.separated(", ");
@@ -3316,13 +3377,18 @@ pub async fn change_password(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Verify old password
+    credential_attempt_allowed(&user.id)?;
     let is_valid = verify_password(&payload.old_password, &user.password_hash)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .valid;
 
+    note_password_check(&pool, &user.id, is_valid).await;
     if !is_valid {
         return Err(StatusCode::UNAUTHORIZED);
+    }
+    if !password_is_strong(&payload.new_password, &user.username, &user.email) {
+        return Err(StatusCode::BAD_REQUEST);
     }
 
     // Hash new password
@@ -3404,7 +3470,9 @@ pub async fn change_email(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     // Verify password
+    credential_attempt_allowed(&user.id)?;
     let is_valid = verify_and_upgrade_password(&pool, &user, &payload.password).await?;
+    note_password_check(&pool, &user.id, is_valid).await;
 
     if !is_valid {
         return Err(StatusCode::UNAUTHORIZED);
@@ -3426,27 +3494,18 @@ pub async fn change_email(
         return Err(StatusCode::CONFLICT);
     }
 
-    // Generate verification token
-    let token = generate_one_time_token();
-
-    let token_id = Uuid::new_v4().to_string();
-    let expires_at = Utc::now() + chrono::Duration::hours(24);
-
-    query(
-        "INSERT INTO email_tokens (id, user_id, token, token_type, expires_at)
-         VALUES (?, ?, ?, ?, ?)",
+    let email_service = EmailService::new().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let token = budgeted_email_token(
+        &pool,
+        &user_id,
+        EmailToken::EmailChange,
+        Some(new_email),
+        chrono::Duration::hours(24),
     )
-    .bind(&token_id)
-    .bind(&user_id)
-    .bind(format!("{}:{}", hash_one_time_token(&token), new_email))
-    .bind("email_change")
-    .bind(expires_at)
-    .execute(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    .await?
+    .ok_or(StatusCode::TOO_MANY_REQUESTS)?;
 
     // Send verification email to NEW email
-    let email_service = EmailService::new().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     email_service
         .send_email_change_verification(new_email, &user.username, &token)
         .await
@@ -3474,11 +3533,10 @@ pub async fn verify_email_change(
     let token_record: Option<(String, String, String)> = query_as(
         "SELECT id, token, user_id FROM email_tokens
          WHERE token_type = 'email_change' AND expires_at > ?
-           AND (token LIKE ? OR token LIKE ?)",
+           AND token LIKE ?",
     )
     .bind(Utc::now())
     .bind(format!("{}:%", token_hash))
-    .bind(format!("{}:%", token))
     .fetch_optional(&pool)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -4252,27 +4310,17 @@ pub async fn send_verification_email(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let token = generate_one_time_token();
-    let stored_token = hash_one_time_token(&token);
-
-    let token_id = Uuid::new_v4().to_string();
-    let expires_at = Utc::now() + chrono::Duration::hours(24);
-
-    // Save token to database
-    query(
-        "INSERT INTO email_tokens (id, user_id, token, token_type, expires_at)
-         VALUES (?, ?, ?, 'verification', ?)",
-    )
-    .bind(&token_id)
-    .bind(&user_id)
-    .bind(&stored_token)
-    .bind(expires_at)
-    .execute(&pool)
-    .await
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    // Send email
     let email_service = EmailService::new().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let token = budgeted_email_token(
+        &pool,
+        &user_id,
+        EmailToken::Verification,
+        None,
+        chrono::Duration::hours(24),
+    )
+    .await?
+    .ok_or(StatusCode::TOO_MANY_REQUESTS)?;
+
     email_service
         .send_verification_email(&user.email, &user.username, &token)
         .await
@@ -4297,10 +4345,9 @@ pub async fn verify_email(
     // Find token
     let token_record: (String, String, chrono::DateTime<Utc>) = query_as(
         "SELECT id, user_id, expires_at FROM email_tokens
-         WHERE token_type = 'verification' AND (token = ? OR token = ?)",
+         WHERE token_type = 'verification' AND token = ?",
     )
     .bind(&token_hash)
-    .bind(token)
     .fetch_one(&pool)
     .await
     .map_err(|_| StatusCode::NOT_FOUND)?;
@@ -4357,56 +4404,35 @@ pub async fn forgot_password(
     }
     let email_service = EmailService::new().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    let mut transaction = pool
-        .begin()
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-    // A missing account is intentionally indistinguishable from an existing one.
+    // A missing account is intentionally indistinguishable from an existing one,
+    // and so is an account that already used its email budget.
     let user = query_as::<_, (String, String, String)>(
-        "SELECT id, email, username FROM users WHERE email = ? FOR UPDATE",
+        "SELECT id, email, username FROM users WHERE email = ?",
     )
     .bind(email)
-    .fetch_optional(&mut *transaction)
+    .fetch_optional(&pool)
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
     if let Some((user_id, user_email, username)) = user {
-        let token = generate_one_time_token();
-        let stored_token = hash_one_time_token(&token);
-        let token_id = Uuid::new_v4().to_string();
-        let expires_at = Utc::now() + chrono::Duration::hours(1);
-
-        query(
-            "INSERT INTO email_tokens (id, user_id, token, token_type, expires_at)
-             VALUES (?, ?, ?, 'password_reset', ?)",
+        let token = budgeted_email_token(
+            &pool,
+            &user_id,
+            EmailToken::PasswordReset,
+            None,
+            chrono::Duration::hours(1),
         )
-        .bind(&token_id)
-        .bind(&user_id)
-        .bind(&stored_token)
-        .bind(expires_at)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-        transaction
-            .commit()
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-
-        tokio::spawn(async move {
-            if let Err(error) = email_service
-                .send_password_reset_email(&user_email, &username, &token)
-                .await
-            {
-                tracing::error!(error = %error, "password reset email delivery failed");
-            }
-        });
-    } else {
-        transaction
-            .commit()
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .await?;
+        if let Some(token) = token {
+            tokio::spawn(async move {
+                if let Err(error) = email_service
+                    .send_password_reset_email(&user_email, &username, &token)
+                    .await
+                {
+                    tracing::error!(error = %error, "password reset email delivery failed");
+                }
+            });
+        }
     }
 
     Ok(Json(json!({
@@ -4429,10 +4455,9 @@ pub async fn reset_password(
     // Find token
     let token_record: (String, String, chrono::DateTime<Utc>) = query_as(
         "SELECT id, user_id, expires_at FROM email_tokens
-         WHERE token_type = 'password_reset' AND (token = ? OR token = ?)",
+         WHERE token_type = 'password_reset' AND token = ?",
     )
     .bind(&token_hash)
-    .bind(token)
     .fetch_one(&pool)
     .await
     .map_err(|_| StatusCode::NOT_FOUND)?;
@@ -4440,6 +4465,16 @@ pub async fn reset_password(
     // Check if expired
     if token_record.2 < Utc::now() {
         return Err(StatusCode::GONE);
+    }
+
+    let (username, email): (String, String) =
+        query_as("SELECT username, email FROM users WHERE id = ?")
+            .bind(&token_record.1)
+            .fetch_one(&pool)
+            .await
+            .map_err(|_| StatusCode::NOT_FOUND)?;
+    if !password_is_strong(new_password, &username, &email) {
+        return Err(StatusCode::BAD_REQUEST);
     }
 
     // Hash new password
@@ -4496,6 +4531,7 @@ pub async fn reset_password(
         .commit()
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    clear_credential_failures(&token_record.1);
     record_security_event(&pool, &token_record.1, SecurityEventKind::PasswordReset).await;
 
     Ok(Json(json!({

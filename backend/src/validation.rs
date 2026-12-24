@@ -4,6 +4,7 @@ pub const MINIMUM_PASSWORD_CHARACTERS: usize = 12;
 pub const MAXIMUM_PASSWORD_BYTES: usize = 72;
 pub const MAXIMUM_EMAIL_BYTES_FOR_TOKEN_STORAGE: usize = 190;
 pub const MAXIMUM_EMAIL_BYTES: usize = 254;
+pub const MINIMUM_USERNAME_CHARACTERS: usize = 3;
 pub const MAXIMUM_USERNAME_CHARACTERS: usize = 32;
 pub const MAXIMUM_BIO_CHARACTERS: usize = 240;
 pub const MAXIMUM_POST_CHARACTERS: usize = 500;
@@ -15,6 +16,52 @@ pub const MAXIMUM_SEARCH_CHARACTERS: usize = 64;
 pub fn password_is_valid(password: &str) -> bool {
     let character_count = password.chars().count();
     character_count >= MINIMUM_PASSWORD_CHARACTERS && password.len() <= MAXIMUM_PASSWORD_BYTES
+}
+
+const PREDICTABLE_PASSWORD_CORES: [&str; 22] = [
+    "",
+    "abc",
+    "abcdef",
+    "abcdefghijkl",
+    "admin",
+    "administrator",
+    "bineaivenit",
+    "changeme",
+    "facebook",
+    "iloveyou",
+    "instagram",
+    "letmein",
+    "media",
+    "parola",
+    "parolamea",
+    "passw0rd",
+    "password",
+    "qwerty",
+    "qwertyuiop",
+    "romania",
+    "teiubesc",
+    "welcome",
+];
+
+/// Length alone accepts `aaaaaaaaaaaa` and `Password2026!`. These rules reject
+/// only guesses that need no knowledge beyond the public account.
+pub fn password_is_strong(password: &str, username: &str, email: &str) -> bool {
+    let lowered = password.to_lowercase();
+    let distinct = lowered.chars().collect::<std::collections::HashSet<_>>();
+    let core = lowered.trim_matches(|character: char| !character.is_alphabetic());
+    let halves = core.split_at_checked(core.len() / 2);
+    let mailbox = email.split('@').next().unwrap_or_default();
+    distinct.len() >= 5
+        && !PREDICTABLE_PASSWORD_CORES.contains(&core)
+        && !halves.is_some_and(|(first, last)| {
+            first == last && PREDICTABLE_PASSWORD_CORES.contains(&first)
+        })
+        && ![username, mailbox].iter().any(|identity| {
+            let identity = identity.to_lowercase();
+            identity.chars().count() >= 4
+                && core.trim_start_matches(identity.as_str()).chars().count() < 6
+                && lowered.contains(&identity)
+        })
 }
 
 pub fn password_is_safe_to_verify(password: &str) -> bool {
@@ -44,12 +91,62 @@ pub fn image_alt_is_valid(value: &str) -> bool {
     value.chars().count() <= MAXIMUM_IMAGE_ALT_CHARACTERS && !value.chars().any(char::is_control)
 }
 
+const RESERVED_USERNAMES: [&str; 17] = [
+    "admin",
+    "administrator",
+    "anonim",
+    "api",
+    "contact",
+    "echipa",
+    "help",
+    "media",
+    "mod",
+    "moderator",
+    "moderare",
+    "official",
+    "oficial",
+    "root",
+    "security",
+    "suport",
+    "support",
+];
+
+/// Usernames identify people in mentions and links, so they are limited to
+/// characters that cannot be confused with each other. Any script is welcome in
+/// the separate display name.
 pub fn username_is_valid(username: &str) -> bool {
-    username == username.trim()
-        && bounded_text_is_valid(username, 2, MAXIMUM_USERNAME_CHARACTERS)
-        && !username
-            .chars()
-            .any(|character| matches!(character, '\n' | '\t'))
+    let bytes = username.as_bytes();
+    (MINIMUM_USERNAME_CHARACTERS..=MAXIMUM_USERNAME_CHARACTERS).contains(&bytes.len())
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.'))
+        && bytes[0].is_ascii_alphanumeric()
+        && !username.ends_with('.')
+        && !username.contains("..")
+        && !RESERVED_USERNAMES
+            .iter()
+            .any(|reserved| username.eq_ignore_ascii_case(reserved))
+}
+
+/// Characters that are invisible or reorder their neighbours. Zero-width
+/// joiners stay allowed because emoji and several scripts need them.
+pub fn contains_deceptive_characters(value: &str) -> bool {
+    value.chars().any(|character| {
+        matches!(
+            character,
+            '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}'
+                | '\u{17B5}' | '\u{180E}' | '\u{200B}' | '\u{200E}' | '\u{200F}'
+                | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}'
+                | '\u{FEFF}' | '\u{FFA0}' | '\u{E0000}'..='\u{E007F}'
+        )
+    })
+}
+
+pub fn has_visible_character(value: &str) -> bool {
+    value.chars().any(|character| {
+        !character.is_whitespace()
+            && !matches!(character, '\u{200C}' | '\u{200D}' | '\u{FE00}'..='\u{FE0F}')
+    })
 }
 
 pub fn search_query_is_valid(query: &str) -> bool {
@@ -81,7 +178,8 @@ pub fn stored_image_path_belongs_to_user(
 }
 
 pub fn one_time_token_is_valid(token: &str) -> bool {
-    matches!(token.len(), 32 | 48) && token.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    token.len() == crate::tokens::ONE_TIME_TOKEN_LENGTH
+        && token.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 #[cfg(test)]
@@ -98,10 +196,11 @@ mod tests {
         assert!(!super::image_alt_is_valid("două\nrânduri"));
     }
     use super::{
-        bounded_text_is_valid, email_change_address_is_valid, email_is_valid,
-        one_time_token_is_valid, password_is_safe_to_verify, password_is_valid,
-        search_query_is_valid, stored_image_path_belongs_to_user, stored_image_path_is_valid,
-        username_is_valid, MAXIMUM_PASSWORD_BYTES, MINIMUM_PASSWORD_CHARACTERS,
+        bounded_text_is_valid, contains_deceptive_characters, email_change_address_is_valid,
+        email_is_valid, has_visible_character, one_time_token_is_valid, password_is_safe_to_verify,
+        password_is_strong, password_is_valid, search_query_is_valid,
+        stored_image_path_belongs_to_user, stored_image_path_is_valid, username_is_valid,
+        MAXIMUM_PASSWORD_BYTES, MINIMUM_PASSWORD_CHARACTERS,
     };
 
     #[test]
@@ -145,16 +244,87 @@ mod tests {
     #[test]
     fn email_change_tokens_cannot_contain_sql_wildcards() {
         assert!(one_time_token_is_valid(&"a".repeat(48)));
-        assert!(one_time_token_is_valid(&"a".repeat(32)));
+        assert!(!one_time_token_is_valid(&"a".repeat(32)));
         assert!(!one_time_token_is_valid("%"));
         assert!(!one_time_token_is_valid(&format!("{}%", "a".repeat(47))));
     }
 
     #[test]
+    fn usernames_are_unambiguous_and_mentionable() {
+        for valid in ["Alex_2026", "ana.pop", "x1y", &"a".repeat(32)] {
+            assert!(username_is_valid(valid), "{valid}");
+        }
+        for invalid in [
+            "ab",
+            " ana",
+            "ana pop",
+            "ana\u{200B}",
+            "\u{0430}na",
+            "ană",
+            "_ana",
+            ".ana",
+            "ana.",
+            "ana..pop",
+            "ana@pop",
+            "Admin",
+            "SUPORT",
+            &"a".repeat(33),
+        ] {
+            assert!(!username_is_valid(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn deceptive_characters_are_detected_without_breaking_emoji() {
+        for value in [
+            "ana\u{202E}",
+            "\u{200B}",
+            "\u{2066}x",
+            "a\u{3164}",
+            "\u{FEFF}Ana",
+        ] {
+            assert!(contains_deceptive_characters(value));
+        }
+        for value in ["Ana Ștefan", "👩\u{200D}💻 Mara", "نور", "❤\u{FE0F}"] {
+            assert!(!contains_deceptive_characters(value));
+            assert!(has_visible_character(value));
+        }
+        assert!(!has_visible_character("\u{200D} \u{FE0F}"));
+    }
+
+    #[test]
+    fn predictable_passwords_are_rejected() {
+        for weak in [
+            "aaaaaaaaaaaa",
+            "ababababab12",
+            "123456789012",
+            "Password2026!",
+            "!!parola1234",
+            "parolaparola1",
+            "ana.popescu12",
+            "Ana.Popescu2026!",
+            "mailbox12345",
+        ] {
+            assert!(
+                !password_is_strong(weak, "ana.popescu", "mailbox@example.com"),
+                "{weak}"
+            );
+        }
+        for strong in [
+            "o fraza lunga si memorabila",
+            "parolă sigură 2026",
+            "V7#kq9!zLm2p",
+            "ana.popescu merge la munte",
+        ] {
+            assert!(
+                password_is_strong(strong, "ana.popescu", "mailbox@example.com"),
+                "{strong}"
+            );
+        }
+    }
+
+    #[test]
     fn validates_user_content_boundaries() {
-        assert!(username_is_valid("Alex_2026"));
-        assert!(!username_is_valid(" a"));
-        assert!(!username_is_valid("a"));
         assert!(bounded_text_is_valid("Mesaj valid", 1, 20));
         assert!(!bounded_text_is_valid("   ", 1, 20));
         assert!(!bounded_text_is_valid("mesaj\0ascuns", 1, 20));

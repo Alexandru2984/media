@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use sqlx::{migrate::Migrator, mysql::MySqlPoolOptions, query_as, MySqlPool};
+use sqlx::{migrate::Migrator, mysql::MySqlPoolOptions, query_as, Executor, MySqlPool};
 
 pub type DbPool = MySqlPool;
 static MIGRATOR: Migrator = sqlx::migrate!();
@@ -37,7 +37,17 @@ fn verify_migrations(expected: &[(i64, Vec<u8>)], applied: &[AppliedMigration]) 
 pub async fn init_db() -> Result<DbPool> {
     let database_url = std::env::var("DATABASE_URL").context("DATABASE_URL must be configured")?;
     let pool = MySqlPoolOptions::new()
-        .max_connections(5)
+        .max_connections(10)
+        // Invariants rely on explicit row locks, not on gap locks. The default
+        // isolation makes two "check, then insert" requests deadlock each other.
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                connection
+                    .execute("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                    .await?;
+                Ok(())
+            })
+        })
         .connect(&database_url)
         .await
         .context("Failed to connect to the database")?;

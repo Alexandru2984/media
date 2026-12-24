@@ -12,6 +12,7 @@ pub const SECURITY_EVENT_RESPONSE_LIMIT: u32 = 50;
 pub enum SecurityEventKind {
     AccountCreated,
     LoginSucceeded,
+    LoginThrottled,
     LoggedOut,
     SessionRevoked,
     OtherSessionsRevoked,
@@ -29,6 +30,7 @@ impl SecurityEventKind {
         match self {
             Self::AccountCreated => "account_created",
             Self::LoginSucceeded => "login_succeeded",
+            Self::LoginThrottled => "login_throttled",
             Self::LoggedOut => "logged_out",
             Self::SessionRevoked => "session_revoked",
             Self::OtherSessionsRevoked => "other_sessions_revoked",
