@@ -394,7 +394,10 @@ pub async fn create_comment(
             &post_author_id,
             &user_id,
             NotificationKind::PostComment,
-            Subject::Post(&post_id),
+            Subject::Comment {
+                post_id: &post_id,
+                comment_id: &comment_id,
+            },
         )
         .await?;
         notified.push(post_author_id.clone());
@@ -512,54 +515,46 @@ pub(crate) async fn remove_comment(
     comment_id: &str,
     post_id: &str,
 ) -> Result<(), StatusCode> {
-    let authors: Vec<String> =
-        query_scalar("SELECT user_id FROM comments WHERE id = ? OR parent_id = ?")
-            .bind(comment_id)
-            .bind(comment_id)
-            .fetch_all(&mut **transaction)
-            .await
-            .map_err(internal)?;
-    if authors.is_empty() {
+    let removed: i64 = query_scalar("SELECT COUNT(*) FROM comments WHERE id = ? OR parent_id = ?")
+        .bind(comment_id)
+        .bind(comment_id)
+        .fetch_one(&mut **transaction)
+        .await
+        .map_err(internal)?;
+    if removed == 0 {
         return Err(StatusCode::NOT_FOUND);
     }
+    // The author's entry about a person falls back to that person's previous
+    // comment. Without one it still points here and is removed by the cascade.
+    query(
+        "UPDATE notifications n
+         SET n.comment_id = COALESCE(
+            (SELECT c.id FROM comments c
+             WHERE c.post_id = n.post_id AND c.user_id = n.actor_id
+               AND c.id <> ? AND (c.parent_id IS NULL OR c.parent_id <> ?)
+             ORDER BY c.created_at DESC, c.id DESC LIMIT 1),
+            n.comment_id)
+         WHERE n.kind = 'post_comment'
+           AND n.comment_id IN (SELECT id FROM comments WHERE id = ? OR parent_id = ?)",
+    )
+    .bind(comment_id)
+    .bind(comment_id)
+    .bind(comment_id)
+    .bind(comment_id)
+    .execute(&mut **transaction)
+    .await
+    .map_err(internal)?;
     query("DELETE FROM comments WHERE id = ?")
         .bind(comment_id)
         .execute(&mut **transaction)
         .await
         .map_err(internal)?;
     query("UPDATE posts SET comments_count = GREATEST(comments_count - ?, 0) WHERE id = ?")
-        .bind(i64::try_from(authors.len()).unwrap_or(i64::MAX))
+        .bind(removed)
         .bind(post_id)
         .execute(&mut **transaction)
         .await
         .map_err(internal)?;
-    let post_author_id: String = query_scalar("SELECT user_id FROM posts WHERE id = ?")
-        .bind(post_id)
-        .fetch_one(&mut **transaction)
-        .await
-        .map_err(internal)?;
-    for author in authors
-        .iter()
-        .collect::<std::collections::BTreeSet<&String>>()
-    {
-        let remaining: i64 =
-            query_scalar("SELECT COUNT(*) FROM comments WHERE post_id = ? AND user_id = ?")
-                .bind(post_id)
-                .bind(author)
-                .fetch_one(&mut **transaction)
-                .await
-                .map_err(internal)?;
-        if remaining == 0 {
-            delete_notification_event(
-                transaction,
-                &post_author_id,
-                author,
-                NotificationKind::PostComment,
-                Subject::Post(post_id),
-            )
-            .await?;
-        }
-    }
     Ok(())
 }
 

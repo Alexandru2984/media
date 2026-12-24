@@ -256,6 +256,19 @@ def check_threads(stack):
     assert len(thread) == 1 and thread[0]["replies_count"] == 5 and all(item["user"]["id"] != eve.id for item in thread[0]["replies"])
     dan.delete(f"/users/{eve.id}/mute")
 
+    # Repeated comments from one person stay one entry that follows the newest.
+    chatty = ana.post("/posts", {"content": "întrebare"})["id"]
+    for text in ("prima", "a doua"):
+        latest = dan.post(f"/posts/{chatty}/comments", {"content": text})["id"]
+    entries = [item for item in ana.get("/notifications") if item["kind"] == "post_comment" and item["post_id"] == chatty]
+    assert [(item["comment_id"], item["excerpt"]) for item in entries] == [(latest, "a doua")]
+    pointed = lambda: [item["comment_id"] for item in ana.get("/notifications") if item["kind"] == "post_comment" and item["post_id"] == chatty]
+    dan.delete(f"/comments/{latest}")
+    remaining = ana.get(f"/posts/{chatty}/comments")
+    assert len(remaining) == 1 and pointed() == [remaining[0]["id"]]
+    dan.delete(f"/comments/{remaining[0]['id']}")
+    assert pointed() == []
+
     # Editing marks the comment, notifies only new mentions, and needs current access.
     edited = eve.put(f"/comments/{reply['id']}", {"content": "Răspuns pentru @th_dan și @th_bob"})
     assert edited["edited_at"] and inbox(bob, "mentions") == [("mention", "th_eve"), ("mention", "th_ana")]

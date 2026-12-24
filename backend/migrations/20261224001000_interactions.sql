@@ -92,11 +92,11 @@ ALTER TABLE notifications
     ADD CONSTRAINT chk_notifications_post_shape CHECK (
         (kind IN ('follow_request', 'follow_accepted', 'new_follower')
             AND post_id IS NULL AND comment_id IS NULL)
-        OR (kind IN ('post_like', 'post_comment', 'post_quote')
+        OR (kind IN ('post_like', 'post_quote')
             AND post_id IS NOT NULL AND comment_id IS NULL)
         OR (kind IN ('comment_reply', 'comment_like')
             AND post_id IS NOT NULL AND comment_id IS NOT NULL)
-        OR (kind = 'mention' AND post_id IS NOT NULL)
+        OR (kind IN ('mention', 'post_comment') AND post_id IS NOT NULL)
     );
 
 ALTER TABLE notification_preferences

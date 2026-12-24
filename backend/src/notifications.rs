@@ -140,10 +140,10 @@ impl NotificationKind {
             Self::FollowRequest | Self::FollowAccepted | Self::NewFollower => {
                 matches!(subject, Subject::Account)
             }
-            Self::PostLike | Self::PostComment | Self::PostQuote => {
-                matches!(subject, Subject::Post(_))
+            Self::PostLike | Self::PostQuote => matches!(subject, Subject::Post(_)),
+            Self::PostComment | Self::CommentReply | Self::CommentLike => {
+                matches!(subject, Subject::Comment { .. })
             }
-            Self::CommentReply | Self::CommentLike => matches!(subject, Subject::Comment { .. }),
             Self::Mention => !matches!(subject, Subject::Account),
         }
     }
@@ -231,7 +231,12 @@ fn notification_event_key(
         return Err(StatusCode::INTERNAL_SERVER_ERROR);
     }
 
-    Ok(match subject.comment_id().or(subject.post_id()) {
+    // One entry per person and post: it moves to their newest comment.
+    let target = match kind {
+        NotificationKind::PostComment => subject.post_id(),
+        _ => subject.comment_id().or(subject.post_id()),
+    };
+    Ok(match target {
         Some(target) => format!("{}:{actor_id}:{target}", kind.as_str()),
         None => format!("{}:{actor_id}", kind.as_str()),
     })
@@ -280,7 +285,8 @@ pub(crate) async fn upsert_notification(
          ON DUPLICATE KEY UPDATE
             created_at = VALUES(created_at),
             read_at = NULL,
-            post_id = VALUES(post_id)",
+            post_id = VALUES(post_id),
+            comment_id = VALUES(comment_id)",
     )
     .bind(Uuid::new_v4().to_string())
     .bind(recipient_id)
@@ -470,7 +476,7 @@ pub async fn list_notifications(
     let filter = InboxFilter::parse(&params)?;
     let mut statement = QueryBuilder::<MySql>::new(
         "SELECT n.id, n.kind, n.post_id, n.comment_id,
-                CASE WHEN n.kind IN ('comment_reply', 'mention')
+                CASE WHEN n.kind IN ('post_comment', 'comment_reply', 'mention')
                      THEN LEFT(source.content, 120) END AS excerpt,
                 (n.read_at IS NOT NULL) AS is_read,
                 n.created_at, actor.id AS actor_id,
@@ -682,6 +688,11 @@ mod tests {
                 NotificationKind::PostLike,
                 Subject::Post("post"),
                 "post_like:actor:post",
+            ),
+            (
+                NotificationKind::PostComment,
+                comment,
+                "post_comment:actor:post",
             ),
             (
                 NotificationKind::CommentReply,

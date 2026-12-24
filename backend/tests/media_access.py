@@ -95,6 +95,8 @@ def main():
                     sql(f"DROP TABLE profile_details; DELETE FROM _sqlx_migrations WHERE version={latest}", database)
                 elif latest == 20261123001000:
                     sql(f"ALTER TABLE posts DROP CONSTRAINT chk_posts_content_warning, DROP COLUMN content_warning; DELETE FROM _sqlx_migrations WHERE version={latest}", database)
+                elif latest == 20261224003000:
+                    sql(f"DROP TABLE moderation_notices; DELETE FROM _sqlx_migrations WHERE version={latest}", database)
                 else:
                     raise AssertionError("Update runner fixture for the current last migration")
                 fixture_environment = root / "migration.env"

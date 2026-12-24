@@ -59,8 +59,13 @@ pub fn password_is_strong(password: &str, username: &str, email: &str) -> bool {
         && ![username, mailbox].iter().any(|identity| {
             let identity = identity.to_lowercase();
             identity.chars().count() >= 4
-                && core.trim_start_matches(identity.as_str()).chars().count() < 6
                 && lowered.contains(&identity)
+                && lowered
+                    .replace(&identity, "")
+                    .chars()
+                    .filter(|character| character.is_alphabetic())
+                    .count()
+                    < 6
         })
 }
 
@@ -303,6 +308,8 @@ mod tests {
             "parolaparola1",
             "ana.popescu12",
             "Ana.Popescu2026!",
+            "ana.popescu ana.popescu",
+            "2026 ana.popescu",
             "mailbox12345",
         ] {
             assert!(
