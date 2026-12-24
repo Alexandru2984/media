@@ -141,9 +141,8 @@ def disposable_stack(port=None, origin=DEFAULT_ORIGIN, extra_environment=None):
             for kind in ("posts", "avatars"):
                 (root / "uploads" / kind).mkdir(parents=True)
             shell = root / "frontend-shell.html"
-            source = REPOSITORY / "frontend/dist/index.html"
-            if source.is_file():
-                shutil.copyfile(source, shell)
+            built = REPOSITORY / "frontend/dist/index.html"
+            shutil.copyfile(built if built.is_file() else REPOSITORY / "frontend/app/index.html", shell)
             environment = {
                 "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                 "DATABASE_URL": f"mysql://{name}:{password}@127.0.0.1/{name}",

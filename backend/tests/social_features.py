@@ -395,6 +395,61 @@ def check_explore(stack):
     assert private["can_view_content"] is False and secret["id"] not in str(private)
 
 
+def check_indexing(stack):
+    """Search engines may index only what a public, unsuspended author opted into."""
+    ana, bob = stack.member("ix_ana"), stack.member("ix_bob")
+    guest = stack.anonymous()
+    page = lambda path, expected=200: guest.request("GET", path, expected=expected, raw=True)
+    robots = lambda path, expected=200: (page(path, expected), guest.headers["X-Robots-Tag"])[1]
+    plain = ana.post("/posts", {"content": "<b>Salut</b> tuturor"})["id"]
+    warned = ana.post("/posts", {"content": "detalii", "content_warning": "Subiect sensibil"})["id"]
+    other = bob.post("/posts", {"content": "fără acord"})["id"]
+    addresses = (f"/profile/{ana.id}", f"/post/{plain}")
+
+    assert ana.get("/users/me/search-indexing") == {"search_indexing": False}
+    assert all("noindex" in robots(path) and "noindex" in page(path) for path in addresses)
+    assert ana.id not in page("/sitemap-community.xml")
+
+    assert ana.put("/users/me/search-indexing", {"search_indexing": True}) == {"search_indexing": True}
+    assert ana.get("/users/me/message-policy") == {"message_policy": "everyone"}
+    assert all(robots(path).startswith("index") and "noindex" not in page(path) for path in addresses)
+    assert "&lt;b&gt;Salut" in page(f"/post/{plain}") and "<b>Salut" not in page(f"/post/{plain}")
+    assert "noindex" in robots(f"/post/{warned}") and "noindex" in robots(f"/post/{other}")
+    sitemap = page("/sitemap-community.xml")
+    assert guest.headers["Content-Type"].startswith("application/xml")
+    assert all(f"https://media.micutu.com{path}</loc>" in sitemap for path in addresses)
+    assert warned not in sitemap and other not in sitemap and bob.id not in sitemap
+
+    until = "UTC_TIMESTAMP() + INTERVAL 1 DAY"
+    stack.sql("INSERT INTO moderation_notices (id,user_id,report_reference,target_type,reason,message,suspended_until,created_at) "
+              f"VALUES (UUID(),'{ana.id}',UUID(),'user','spam','x',{until},UTC_TIMESTAMP())")
+    assert "noindex" in robots(addresses[0]) and ana.id not in page("/sitemap-community.xml")
+    stack.sql(f"DELETE FROM moderation_notices WHERE user_id='{ana.id}'")
+    ana.put("/users/me/privacy", {"is_private": True})
+    assert "noindex" in robots(addresses[0]) and "noindex" in robots(addresses[1], 404)
+    assert plain not in page("/sitemap-community.xml")
+    ana.put("/users/me/privacy", {"is_private": False})
+    ana.put("/users/me/search-indexing", {"search_indexing": False})
+    assert "noindex" in robots(addresses[1]) and plain not in page("/sitemap-community.xml")
+    ana.put("/users/me/search-indexing", {"search_indexing": "da"}, 422)
+    guest.get("/users/me/search-indexing", 401)
+
+    # Missing addresses answer with the application and a real 404.
+    for path in ("/post/nu-exista", f"/profile/{'0' * 8}-0000-4000-8000-{'0' * 12}", "/u/nimeni"):
+        assert "indisponibil" in page(path, 404) and "noindex" in guest.headers["X-Robots-Tag"]
+    opener = urllib.request.build_opener(NoRedirect)
+    try:
+        opener.open(stack.base + "/u/IX_ANA", timeout=10)
+        raise AssertionError("username address did not redirect")
+    except urllib.error.HTTPError as redirect:
+        assert redirect.status == 307 and redirect.headers["Location"] == f"/profile/{ana.id}"
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_arguments):
+        return None
+
+
 def totp(secret, step):
     key = base64.b32decode(secret + "=" * (-len(secret) % 8))
     digest = hmac.new(key, struct.pack(">Q", step), hashlib.sha1).digest()
@@ -590,7 +645,7 @@ def check_lock_order(stack):
 
 
 CHECKS = [
-    check_messages, check_events, check_identity, check_threads, check_posts, check_explore, check_lock_order,
+    check_messages, check_events, check_identity, check_threads, check_posts, check_explore, check_indexing, check_lock_order,
     check_two_factor, check_two_factor_disable, check_enforcement,
 ]
 

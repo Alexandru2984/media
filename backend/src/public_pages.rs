@@ -1,16 +1,18 @@
+//! Server-rendered permalinks, and what search engines may do with them.
 use axum::{
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
-    response::Html,
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    response::{Html, IntoResponse, Json, Redirect, Response},
 };
-use chrono::SecondsFormat;
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::Deserialize;
 use serde_json::{json, Value};
-use sqlx::MySqlPool;
+use sqlx::{query, query_as, query_scalar, AssertSqlSafe, MySqlPool};
 use uuid::Uuid;
 
 use crate::{
     feed::visible_post,
-    handlers::visible_profile,
+    handlers::{get_current_user, visible_profile},
     models::{PostWithUser, ProfileDetail},
 };
 
@@ -19,6 +21,24 @@ const SITE_URL: &str = "https://media.micutu.com";
 const DEFAULT_SOCIAL_IMAGE: &str = "https://media.micutu.com/og/media-social-preview.png";
 const ROOT_START: &str = "<!--media-app-root-start-->";
 const ROOT_END: &str = "<!--media-app-root-end-->";
+
+const NOT_INDEXED: &str = "noindex, nofollow, noarchive";
+const INDEXED: &str = "index, follow, max-image-preview:large";
+const SITEMAP_PROFILES: i64 = 5_000;
+const SITEMAP_POSTS: i64 = 20_000;
+/// An author who asked for indexing, is public and is not suspended. Binds the
+/// current time once.
+const INDEXABLE_AUTHOR: &str = "setting.search_indexing = TRUE AND author.is_private = FALSE
+    AND NOT EXISTS (SELECT 1 FROM moderation_notices notice
+                    WHERE notice.user_id = author.id AND notice.suspended_until > ?)";
+
+fn robots(indexable: bool) -> &'static str {
+    if indexable {
+        INDEXED
+    } else {
+        NOT_INDEXED
+    }
+}
 
 fn escape_html(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
@@ -120,10 +140,28 @@ fn json_for_html(value: &Value) -> Result<String, serde_json::Error> {
     })
 }
 
-fn render_post_shell(shell: &str, post: &PostWithUser) -> Result<String, &'static str> {
+fn warning_label(post: &PostWithUser) -> Option<&str> {
+    post.content_warning.as_deref()
+}
+
+fn render_post_shell(
+    shell: &str,
+    post: &PostWithUser,
+    indexable: bool,
+) -> Result<String, &'static str> {
     let canonical_url = format!("{SITE_URL}/post/{}", post.id);
-    let title = format!("Postare de {} — Media", post.user.username);
-    let warning = post.content_warning.as_deref();
+    let author = post
+        .user
+        .display_name
+        .as_deref()
+        .unwrap_or(&post.user.username);
+    let excerpt = condensed_text(&post.content, 60);
+    let title = if warning_label(post).is_none() && !excerpt.is_empty() {
+        format!("{author}: {excerpt} — Media")
+    } else {
+        format!("Postare de {author} — Media")
+    };
+    let warning = warning_label(post);
     let description = warning
         .map(|label| format!("Avertisment: {label}. Deschide postarea pentru a citi conținutul."))
         .unwrap_or_else(|| condensed_text(&post.content, 180));
@@ -133,6 +171,7 @@ fn render_post_shell(shell: &str, post: &PostWithUser) -> Result<String, &'stati
     let escaped_description = escape_html(&description);
     let escaped_canonical = escape_html(&canonical_url);
     let escaped_social_image = escape_html(&social_image);
+    let escaped_author = escape_html(author);
     let escaped_username = escape_html(&post.user.username);
     let escaped_content = escape_html(&post.content);
     let image_description = post
@@ -161,7 +200,7 @@ fn render_post_shell(shell: &str, post: &PostWithUser) -> Result<String, &'stati
     )?;
     for (attribute, key, content) in [
         ("name", "description", escaped_description.as_str()),
-        ("name", "robots", "noindex, nofollow, noarchive"),
+        ("name", "robots", robots(indexable)),
         ("property", "og:type", "article"),
         ("property", "og:url", escaped_canonical.as_str()),
         ("property", "og:title", escaped_title.as_str()),
@@ -218,7 +257,7 @@ fn render_post_shell(shell: &str, post: &PostWithUser) -> Result<String, &'stati
 
     let mut structured_data = json!({
         "@context": "https://schema.org",
-        "@type": "SocialMediaPosting",
+        "@type": "DiscussionForumPosting",
         "headline": title,
         "articleBody": if warning.is_some() { &description } else { &post.content },
         "datePublished": published_at,
@@ -226,8 +265,14 @@ fn render_post_shell(shell: &str, post: &PostWithUser) -> Result<String, &'stati
         "inLanguage": "ro-RO",
         "author": {
             "@type": "Person",
-            "name": post.user.username,
+            "name": author,
+            "alternateName": format!("@{}", post.user.username),
+            "url": format!("{SITE_URL}/profile/{}", post.user.id),
         },
+        "interactionStatistic": [
+            { "@type": "InteractionCounter", "interactionType": "https://schema.org/LikeAction", "userInteractionCount": post.likes_count.max(0) },
+            { "@type": "InteractionCounter", "interactionType": "https://schema.org/CommentAction", "userInteractionCount": post.comments_count.max(0) },
+        ],
         "isPartOf": {
             "@type": "WebSite",
             "name": "Media",
@@ -273,10 +318,10 @@ fn render_post_shell(shell: &str, post: &PostWithUser) -> Result<String, &'stati
     let static_root = format!(
         r#"{ROOT_START}<div id="root">
   <main class="post-detail-page app-container" id="main-content">
-    <p class="post-detail-eyebrow">Postare distribuită</p>
+    <h1 class="sr-only">Postare de {escaped_author}</h1>
     <article class="surface post-card post-detail-card">
       <header class="post-header">
-        <span class="post-author-copy"><strong class="post-author-name">{escaped_username}</strong><time class="post-time" datetime="{published_at}">{displayed_at}</time></span>
+        <a class="post-author" href="/profile/{author_id}"><span class="post-author-copy"><strong class="post-author-name">{escaped_author}</strong><span class="post-time">@{escaped_username} · <time datetime="{published_at}">{displayed_at}</time></span></span></a>
       </header>
       {body}
       <div class="post-actions" aria-label="Activitatea postării">
@@ -290,6 +335,7 @@ fn render_post_shell(shell: &str, post: &PostWithUser) -> Result<String, &'stati
         likes = post.likes_count.max(0),
         comments = post.comments_count.max(0),
         post_id = escape_html(&post.id),
+        author_id = escape_html(&post.user.id),
     );
     let root_start = html
         .find(ROOT_START)
@@ -303,7 +349,11 @@ fn render_post_shell(shell: &str, post: &PostWithUser) -> Result<String, &'stati
     Ok(html)
 }
 
-fn render_profile_shell(shell: &str, profile: &ProfileDetail) -> Result<String, &'static str> {
+fn render_profile_shell(
+    shell: &str,
+    profile: &ProfileDetail,
+    indexable: bool,
+) -> Result<String, &'static str> {
     let canonical_url = format!("{SITE_URL}/profile/{}", profile.id);
     let display_name = profile.display_name.as_deref().unwrap_or(&profile.username);
     let title = format!("{display_name} — profil Media");
@@ -373,7 +423,7 @@ fn render_profile_shell(shell: &str, profile: &ProfileDetail) -> Result<String, 
     )?;
     for (attribute, key, content) in [
         ("name", "description", escaped_description.as_str()),
-        ("name", "robots", "noindex, nofollow, noarchive"),
+        ("name", "robots", robots(indexable)),
         ("property", "og:type", "profile"),
         ("property", "og:url", escaped_canonical.as_str()),
         ("property", "og:title", escaped_title.as_str()),
@@ -438,6 +488,9 @@ fn render_profile_shell(shell: &str, profile: &ProfileDetail) -> Result<String, 
         "mainEntity": {
             "@type": "Person",
             "name": display_name,
+            "alternateName": format!("@{}", profile.username),
+            "identifier": profile.id,
+            "url": canonical_url,
             "description": profile.bio,
         },
         "isPartOf": {
@@ -529,65 +582,250 @@ fn render_profile_shell(shell: &str, profile: &ProfileDetail) -> Result<String, 
     Ok(html)
 }
 
-pub async fn post_page(
-    State(pool): State<MySqlPool>,
-    Path(post_id): Path<String>,
-    headers: HeaderMap,
-) -> Result<Html<String>, StatusCode> {
-    if Uuid::parse_str(&post_id).is_err() {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    let post = visible_post(&pool, &headers, &post_id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
+/// The same application, saying that the address leads nowhere. The body does not
+/// reveal whether the target was removed, is private or never existed.
+fn render_unavailable_shell(shell: &str) -> Result<String, &'static str> {
+    let mut html = shell.to_owned();
+    replace_enclosed_element(
+        &mut html,
+        "<title>",
+        "</title>",
+        "<title>Conținut indisponibil — Media</title>",
+    )?;
+    replace_tag_with_attribute(
+        &mut html,
+        "meta",
+        "name",
+        "robots",
+        &format!(r#"<meta name="robots" content="{NOT_INDEXED}" />"#),
+    )?;
+    replace_enclosed_element(
+        &mut html,
+        ROOT_START,
+        ROOT_END,
+        &format!(
+            r#"{ROOT_START}<div id="root"><main class="post-detail-page app-container" id="main-content"><h1>Conținut indisponibil</h1><p><a class="text-link" href="/explorare">Vezi ce se discută pe Media</a></p></main></div>{ROOT_END}"#
+        ),
+    )?;
+    Ok(html)
+}
+
+async fn frontend_shell() -> Result<String, StatusCode> {
     let shell_path =
         std::env::var("FRONTEND_SHELL_PATH").unwrap_or_else(|_| DEFAULT_SHELL_PATH.to_owned());
-    let shell = tokio::fs::read_to_string(&shell_path)
+    tokio::fs::read_to_string(&shell_path)
         .await
         .map_err(|error| {
             tracing::error!(error = %error, path = shell_path, "failed to read frontend shell");
             StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-    let rendered = render_post_shell(&shell, &post).map_err(|error| {
-        tracing::error!(error, "failed to render post page");
+        })
+}
+
+/// The header repeats the page's own robots value for crawlers that stop there.
+fn page(
+    status: StatusCode,
+    indexable: bool,
+    rendered: Result<String, &'static str>,
+) -> Result<Response, StatusCode> {
+    let html = rendered.map_err(|error| {
+        tracing::error!(error, "failed to render public page");
         StatusCode::INTERNAL_SERVER_ERROR
     })?;
+    let mut response = (status, Html(html)).into_response();
+    response
+        .headers_mut()
+        .insert("x-robots-tag", HeaderValue::from_static(robots(indexable)));
+    Ok(response)
+}
 
-    Ok(Html(rendered))
+fn internal(error: sqlx::Error) -> StatusCode {
+    tracing::error!(error = %error, "public page query failed");
+    StatusCode::INTERNAL_SERVER_ERROR
+}
+
+async fn author_is_indexable(pool: &MySqlPool, user_id: &str) -> Result<bool, StatusCode> {
+    query_scalar(AssertSqlSafe(format!(
+        "SELECT EXISTS(SELECT 1 FROM users author
+                       INNER JOIN user_settings setting ON setting.user_id = author.id
+                       WHERE author.id = ? AND {INDEXABLE_AUTHOR})"
+    )))
+    .bind(user_id)
+    .bind(Utc::now())
+    .fetch_one(pool)
+    .await
+    .map_err(internal)
+}
+
+pub async fn post_page(
+    State(pool): State<MySqlPool>,
+    Path(post_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, StatusCode> {
+    let post = match Uuid::parse_str(&post_id) {
+        Ok(_) => visible_post(&pool, &headers, &post_id).await?,
+        Err(_) => None,
+    };
+    let shell = frontend_shell().await?;
+    let Some(post) = post else {
+        return page(
+            StatusCode::NOT_FOUND,
+            false,
+            render_unavailable_shell(&shell),
+        );
+    };
+    let indexable =
+        post.content_warning.is_none() && author_is_indexable(&pool, &post.user.id).await?;
+    page(
+        StatusCode::OK,
+        indexable,
+        render_post_shell(&shell, &post, indexable),
+    )
 }
 
 pub async fn profile_page(
     State(pool): State<MySqlPool>,
     Path(user_id): Path<String>,
     headers: HeaderMap,
-) -> Result<Html<String>, StatusCode> {
-    if Uuid::parse_str(&user_id).is_err() {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    let profile = visible_profile(&pool, &headers, &user_id)
-        .await?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    let shell_path =
-        std::env::var("FRONTEND_SHELL_PATH").unwrap_or_else(|_| DEFAULT_SHELL_PATH.to_owned());
-    let shell = tokio::fs::read_to_string(&shell_path)
-        .await
-        .map_err(|error| {
-            tracing::error!(error = %error, path = shell_path, "failed to read frontend shell");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-    let rendered = render_profile_shell(&shell, &profile).map_err(|error| {
-        tracing::error!(error, "failed to render profile page");
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
+) -> Result<Response, StatusCode> {
+    let profile = match Uuid::parse_str(&user_id) {
+        Ok(_) => visible_profile(&pool, &headers, &user_id).await?,
+        Err(_) => None,
+    };
+    let shell = frontend_shell().await?;
+    let Some(profile) = profile else {
+        return page(
+            StatusCode::NOT_FOUND,
+            false,
+            render_unavailable_shell(&shell),
+        );
+    };
+    let indexable = author_is_indexable(&pool, &profile.id).await?;
+    page(
+        StatusCode::OK,
+        indexable,
+        render_profile_shell(&shell, &profile, indexable),
+    )
+}
 
-    Ok(Html(rendered))
+/// `/u/<name>` is the address people type; the id stays canonical because names
+/// can change.
+pub async fn username_page(
+    State(pool): State<MySqlPool>,
+    Path(username): Path<String>,
+) -> Result<Response, StatusCode> {
+    let user_id: Option<String> = query_scalar("SELECT id FROM users WHERE username = ?")
+        .bind(username.trim_start_matches('@'))
+        .fetch_optional(&pool)
+        .await
+        .map_err(internal)?;
+    match user_id {
+        Some(user_id) => Ok(Redirect::temporary(&format!("/profile/{user_id}")).into_response()),
+        None => page(
+            StatusCode::NOT_FOUND,
+            false,
+            render_unavailable_shell(&frontend_shell().await?),
+        ),
+    }
+}
+
+fn render_sitemap(entries: &[(String, DateTime<Utc>)]) -> String {
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
+    );
+    for (path, modified_at) in entries {
+        xml.push_str(&format!(
+            "<url><loc>{SITE_URL}{}</loc><lastmod>{}</lastmod></url>\n",
+            escape_html(path),
+            modified_at.to_rfc3339_opts(SecondsFormat::Secs, true)
+        ));
+    }
+    xml.push_str("</urlset>\n");
+    xml
+}
+
+/// Only what the author agreed to have indexed; withdrawing consent removes the
+/// address from the next reading.
+pub async fn community_sitemap(State(pool): State<MySqlPool>) -> Result<Response, StatusCode> {
+    let now = Utc::now();
+    let mut entries: Vec<(String, DateTime<Utc>)> = query_as(AssertSqlSafe(format!(
+        "SELECT CONCAT('/profile/', author.id), author.created_at
+         FROM user_settings setting INNER JOIN users author ON author.id = setting.user_id
+         WHERE {INDEXABLE_AUTHOR}
+         ORDER BY author.created_at DESC, author.id LIMIT ?"
+    )))
+    .bind(now)
+    .bind(SITEMAP_PROFILES)
+    .fetch_all(&pool)
+    .await
+    .map_err(internal)?;
+    let posts: Vec<(String, DateTime<Utc>)> = query_as(AssertSqlSafe(format!(
+        "SELECT CONCAT('/post/', post.id), COALESCE(post.edited_at, post.created_at)
+         FROM user_settings setting
+         INNER JOIN users author ON author.id = setting.user_id
+         INNER JOIN posts post ON post.user_id = author.id
+         WHERE {INDEXABLE_AUTHOR} AND post.content_warning IS NULL
+         ORDER BY post.created_at DESC, post.id LIMIT ?"
+    )))
+    .bind(now)
+    .bind(SITEMAP_POSTS)
+    .fetch_all(&pool)
+    .await
+    .map_err(internal)?;
+    entries.extend(posts);
+    Ok((
+        [(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/xml; charset=utf-8"),
+        )],
+        render_sitemap(&entries),
+    )
+        .into_response())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearchIndexing {
+    search_indexing: bool,
+}
+
+pub async fn get_search_indexing(
+    State(pool): State<MySqlPool>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, StatusCode> {
+    let user_id = get_current_user(&pool, &headers).await?;
+    let enabled: Option<bool> =
+        query_scalar("SELECT search_indexing FROM user_settings WHERE user_id = ?")
+            .bind(&user_id)
+            .fetch_optional(&pool)
+            .await
+            .map_err(internal)?;
+    Ok(Json(json!({ "search_indexing": enabled.unwrap_or(false) })))
+}
+
+pub async fn update_search_indexing(
+    State(pool): State<MySqlPool>,
+    headers: HeaderMap,
+    Json(payload): Json<SearchIndexing>,
+) -> Result<Json<Value>, StatusCode> {
+    let user_id = get_current_user(&pool, &headers).await?;
+    query(
+        "INSERT INTO user_settings (user_id, search_indexing, updated_at) VALUES (?, ?, ?)
+         ON DUPLICATE KEY UPDATE search_indexing = VALUES(search_indexing), updated_at = VALUES(updated_at)",
+    )
+    .bind(&user_id)
+    .bind(payload.search_indexing)
+    .bind(Utc::now())
+    .execute(&pool)
+    .await
+    .map_err(internal)?;
+    Ok(Json(json!({ "search_indexing": payload.search_indexing })))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         absolute_post_image, condensed_text, render_post_shell, render_profile_shell,
-        safe_avatar_path, DEFAULT_SOCIAL_IMAGE, ROOT_END, ROOT_START,
+        render_sitemap, render_unavailable_shell, safe_avatar_path, DEFAULT_SOCIAL_IMAGE, ROOT_END,
+        ROOT_START,
     };
     use crate::models::{PostWithUser, ProfileDetail, UserProfile};
     use chrono::{TimeZone, Utc};
@@ -672,6 +910,7 @@ mod tests {
                 "O postare pentru distribuire",
                 Some("/uploads/posts/example.webp"),
             ),
+            false,
         )
         .unwrap();
 
@@ -681,7 +920,34 @@ mod tests {
         );
         assert!(rendered.contains("https://media.micutu.com/uploads/posts/example.webp"));
         assert!(rendered.contains("<script src=\"/assets/app.js\"></script>"));
-        assert!(rendered.contains("Postare distribuită"));
+        assert!(rendered.contains("Postare de alice"));
+    }
+
+    #[test]
+    fn only_a_consented_page_asks_to_be_indexed() {
+        let consented = render_post_shell(&shell(), &post("Salut", None), true).unwrap();
+        assert!(consented.contains("index, follow, max-image-preview:large"));
+        assert!(!consented.contains("noindex"));
+        let consented = render_profile_shell(&shell(), &profile(None, false), true).unwrap();
+        assert!(!consented.contains("noindex"));
+    }
+
+    #[test]
+    fn unavailable_page_keeps_the_application_and_is_never_indexed() {
+        let rendered = render_unavailable_shell(&shell()).unwrap();
+        assert!(rendered.contains("noindex, nofollow, noarchive"));
+        assert!(rendered.contains("<script src=\"/assets/app.js\"></script>"));
+        assert!(rendered.contains("Conținut indisponibil"));
+    }
+
+    #[test]
+    fn sitemap_lists_absolute_escaped_addresses() {
+        let xml = render_sitemap(&[(
+            "/post/a&b".to_owned(),
+            Utc.with_ymd_and_hms(2026, 12, 1, 8, 0, 0).unwrap(),
+        )]);
+        assert!(xml.contains("<loc>https://media.micutu.com/post/a&amp;b</loc><lastmod>2026-12-01T08:00:00Z</lastmod>"));
+        assert!(xml.ends_with("</urlset>\n"));
     }
 
     #[test]
@@ -689,6 +955,7 @@ mod tests {
         let rendered = render_post_shell(
             &shell(),
             &post("</script><img src=x onerror=alert(1)>", None),
+            false,
         )
         .unwrap();
 
@@ -701,7 +968,7 @@ mod tests {
     fn image_description_is_escaped_in_attributes_and_social_metadata() {
         let mut sample = post("Un gând", Some("/uploads/posts/example.webp"));
         sample.image_alt = Some("Cadru cu \"cărți\" & <detalii>".to_owned());
-        let rendered = render_post_shell(&shell(), &sample).unwrap();
+        let rendered = render_post_shell(&shell(), &sample, false).unwrap();
         assert!(rendered.contains("alt=\"Cadru cu &quot;cărți&quot; &amp; &lt;detalii&gt;\""));
         assert!(rendered.contains("content=\"Cadru cu &quot;cărți&quot; &amp; &lt;detalii&gt;\""));
         assert!(!rendered.contains("<detalii>"));
@@ -726,13 +993,13 @@ mod tests {
         person.pronouns = Some("ea/ei & altele".into());
         person.location = Some("<img src=x onerror=alert(1)>".into());
         person.website_url = Some("javascript:alert(1)".into());
-        let html = render_profile_shell(&shell(), &person).unwrap();
+        let html = render_profile_shell(&shell(), &person, false).unwrap();
         assert!(html.contains("&lt;script&gt;"));
         assert!(html.contains("ea/ei &amp; altele"));
         assert!(!html.contains("<img src=x"));
         assert!(!html.contains("href=\"javascript:"));
         person.website_url = Some("https://example.com/?a=1&b=2".into());
-        let html = render_profile_shell(&shell(), &person).unwrap();
+        let html = render_profile_shell(&shell(), &person, false).unwrap();
         assert!(html.contains("https://example.com/?a=1&amp;b=2"));
         assert!(html.contains("rel=\"noopener noreferrer nofollow ugc\""));
     }
@@ -745,7 +1012,7 @@ mod tests {
         );
         sample.content_warning = Some("Violență & <detalii>".into());
         sample.image_alt = Some("Descriere sensibilă".into());
-        let html = render_post_shell(&shell(), &sample).unwrap();
+        let html = render_post_shell(&shell(), &sample, false).unwrap();
         assert!(html.contains(
             "<details class=\"post-warning\"><summary>Avertisment: Violență &amp; &lt;detalii&gt;"
         ));
@@ -759,7 +1026,8 @@ mod tests {
     #[test]
     fn profile_shell_is_noindex_and_uses_generic_social_image() {
         let rendered =
-            render_profile_shell(&shell(), &profile(Some("Salut din profil"), false)).unwrap();
+            render_profile_shell(&shell(), &profile(Some("Salut din profil"), false), false)
+                .unwrap();
 
         assert!(rendered.contains("noindex, nofollow, noarchive"));
         assert!(rendered
@@ -775,6 +1043,7 @@ mod tests {
         let rendered = render_profile_shell(
             &shell(),
             &profile(Some("</script><img src=x onerror=alert(1)>"), true),
+            false,
         )
         .unwrap();
 

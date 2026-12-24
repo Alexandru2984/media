@@ -73,7 +73,12 @@ pub async fn api_response_policy(request: Request, next: Next) -> Response {
     );
 
     let status = response.status();
-    if status.is_client_error() || status.is_server_error() {
+    // Only rendered pages answer an error in HTML, for the person who opened them.
+    let is_page = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|value| value.as_bytes().starts_with(b"text/html"));
+    if (status.is_client_error() || status.is_server_error()) && !is_page {
         let request_id_text = response_request_id
             .to_str()
             .expect("validated request IDs contain only ASCII");

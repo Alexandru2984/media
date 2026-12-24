@@ -223,6 +223,10 @@ pub fn create_routes(pool: MySqlPool, expected_origin: HeaderValue) -> Router {
             "/users/me/message-policy",
             get(messages::get_policy).put(messages::update_policy),
         )
+        .route(
+            "/users/me/search-indexing",
+            get(public_pages::get_search_indexing).put(public_pages::update_search_indexing),
+        )
         // Content-free live hints; clients re-read authorized endpoints.
         .route("/events", get(events::stream))
         // Discovery routes
@@ -244,6 +248,11 @@ pub fn create_routes(pool: MySqlPool, expected_origin: HeaderValue) -> Router {
     let public_routes = Router::new()
         .route("/post/:id", get(public_pages::post_page))
         .route("/profile/:id", get(public_pages::profile_page))
+        .route("/u/:username", get(public_pages::username_page))
+        .route(
+            "/sitemap-community.xml",
+            get(public_pages::community_sitemap),
+        )
         .with_state(pool)
         .layer(middleware::from_fn(security::api_response_policy))
         .layer(middleware::from_fn(security::request_observability));
