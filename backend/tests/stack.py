@@ -23,6 +23,8 @@ import time
 import urllib.error
 import urllib.request
 
+from demo_data import seed
+
 REPOSITORY = Path(__file__).resolve().parents[2]
 DEFAULT_ORIGIN = "http://127.0.0.1:3005"
 PASSWORD = "Fraza lunga de test 2026"
@@ -46,7 +48,7 @@ class Client:
     def __init__(self, stack, name=None):
         self.stack, self.name, self.cookie, self.user = stack, name, None, None
 
-    def request(self, method, path, payload=None, expected=200, origin=None, headers=None, raw=False):
+    def request(self, method, path, payload=None, expected=200, origin=None, headers=None, raw=False, upload=None):
         request_headers = {"Origin": origin or self.stack.origin, **(headers or {})}
         if self.cookie:
             request_headers["Cookie"] = self.cookie
@@ -54,6 +56,8 @@ class Client:
         if payload is not None:
             data = json.dumps(payload).encode()
             request_headers["Content-Type"] = "application/json"
+        elif upload:
+            data, request_headers["Content-Type"] = upload
         request = urllib.request.Request(self.stack.base + path, method=method, data=data, headers=request_headers)
         try:
             response = urllib.request.urlopen(request, timeout=15)
@@ -76,6 +80,13 @@ class Client:
 
     def post(self, path, payload=None, expected=200, **options):
         return self.request("POST", "/api" + path, payload if payload is not None else {}, expected, **options)
+
+    def upload(self, path, field, png, expected=200):
+        boundary = "media-" + secrets.token_hex(12)
+        body = (f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="image.png"\r\n'
+                "Content-Type: image/png\r\n\r\n").encode() + png + f"\r\n--{boundary}--\r\n".encode()
+        return self.request("POST", "/api" + path, expected=expected,
+                            upload=(body, f"multipart/form-data; boundary={boundary}"))
 
     def put(self, path, payload=None, expected=200, **options):
         return self.request("PUT", "/api" + path, payload, expected, **options)
@@ -182,7 +193,9 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     with disposable_stack(options.serve, options.origin) as stack:
         if options.seed:
-            subprocess.run([str(binary_directory() / "seed")], cwd=stack.root, env=stack.environment, check=True)
+            people = seed(stack)
+            print(f"demo accounts: {', '.join(member.name for member in people)}; "
+                  f"email <name>@example.invalid, password: {PASSWORD}", flush=True)
         print(f"ready {stack.base}", flush=True)
         with contextlib.suppress(KeyboardInterrupt):
             stack.process.wait()
