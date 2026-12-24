@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply one reviewed additive migration with a verified local backup.
+"""Apply reviewed additive migrations with a verified local backup.
 
 Run with sudo; shares the application deployment lock. Never prints .env values.
 Rollback restores the prior compatible API binary, retaining additive columns.
@@ -30,6 +30,8 @@ def run(command, **options):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dry-run', action='store_true')
+    parser.add_argument('--expect-pending', type=int, default=1, metavar='COUNT',
+                        help='how many reviewed migrations this release adds (default: 1)')
     parser.add_argument('release_id')
     args = parser.parse_args()
     if os.geteuid() != 0:
@@ -89,8 +91,8 @@ def main():
     if installed != source[:len(installed)]:
         raise RuntimeError('Database history is not a verified prefix of source')
     pending = source[len(installed):]
-    if len(pending) > 1:
-        raise RuntimeError('Apply one reviewed migration at a time')
+    if len(pending) > args.expect_pending:
+        raise RuntimeError(f'{len(pending)} migrations are pending; review them and pass --expect-pending {len(pending)}')
     print('pending_versions=' + json.dumps([row['version'] for row in pending]), flush=True)
     if args.dry_run or not pending:
         print('dry_run=passed' if args.dry_run else 'migration_state=already_current')
@@ -171,7 +173,7 @@ def main():
     with urllib.request.urlopen('http://127.0.0.1:8083/api/health/ready', timeout=5) as response:
         if response.status != 200:
             raise RuntimeError('API readiness failed after migration')
-    print(f'migration_application=passed; version={pending[0]["version"]}; api_ready=passed')
+    print(f'migration_application=passed; version={pending[-1]["version"]}; count={len(pending)}; api_ready=passed')
     os.close(descriptor)
 
 

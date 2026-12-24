@@ -79,26 +79,16 @@ def main():
             assert mismatch.returncode != 0, "migration target mismatch accepted"
             print("offline_migration_checks=passed; manifest, application, idempotence, target mismatch")
             if os.environ.get("MEDIA_TEST_MIGRATION_RUNNER") == "true":
-                # This is a disposable database only. Simulate one pending
-                # migration so the complete production runner can be exercised.
-                entries = json.loads(manifest.stdout)
-                latest = entries[-1]["version"]
-                if latest == 20261030000000:
-                    sql(f"DROP TABLE notification_preferences; DELETE FROM _sqlx_migrations WHERE version={latest}", database)
-                elif latest == 20261122000000:
-                    sql(f"DROP TRIGGER posts_image_alt_cleanup; ALTER TABLE posts DROP CONSTRAINT chk_posts_image_alt, DROP COLUMN image_alt; DELETE FROM _sqlx_migrations WHERE version={latest}", database)
-                elif latest == 20261122001000:
-                    sql(f"DROP TABLE profile_pins; ALTER TABLE posts DROP INDEX uq_posts_id_owner; DELETE FROM _sqlx_migrations WHERE version={latest}", database)
-                elif latest == 20261122002000:
-                    sql(f"DROP TABLE saved_collection_posts; DROP TABLE saved_collections; DELETE FROM _sqlx_migrations WHERE version={latest}", database)
-                elif latest == 20261123000000:
-                    sql(f"DROP TABLE profile_details; DELETE FROM _sqlx_migrations WHERE version={latest}", database)
-                elif latest == 20261123001000:
-                    sql(f"ALTER TABLE posts DROP CONSTRAINT chk_posts_content_warning, DROP COLUMN content_warning; DELETE FROM _sqlx_migrations WHERE version={latest}", database)
-                elif latest == 20261224003000:
-                    sql(f"DROP TABLE moderation_notices; DELETE FROM _sqlx_migrations WHERE version={latest}", database)
-                else:
-                    raise AssertionError("Update runner fixture for the current last migration")
+                # This is a disposable database only. Undo the two newest
+                # migrations so the complete production runner can be exercised.
+                undo = {
+                    20261224002000: "DROP TABLE two_factor_recovery_codes; DROP TABLE two_factor_credentials",
+                    20261224003000: "DROP TABLE moderation_notices",
+                }
+                latest = [entry["version"] for entry in json.loads(manifest.stdout)][-2:]
+                assert latest == list(undo), "Update runner fixture for the current last migrations"
+                for version in reversed(latest):
+                    sql(f"{undo[version]}; DELETE FROM _sqlx_migrations WHERE version={version}", database)
                 fixture_environment = root / "migration.env"
                 fixture_environment.write_text("DATABASE_URL=" + environment["DATABASE_URL"] + "\n")
                 fixture_environment.chmod(0o600)
@@ -107,10 +97,19 @@ def main():
                 release = stamp + "-" + secrets.token_hex(4)
                 runner = Path(__file__).resolve().parents[2] / "deploy/scripts/apply-migrations.py"
                 runner_environment = {**os.environ, "MEDIA_DATABASE_NAME": database, "MEDIA_MIGRATION_ENV_FILE": str(fixture_environment)}
-                for flags in [["--dry-run"], []]:
-                    result = subprocess.run([str(runner), *flags, release], env=runner_environment, capture_output=True, text=True)
-                    assert result.returncode == 0, "backup-verified migration runner failed: " + result.stderr
-                print("migration_runner_checks=passed; backup, isolated restore, sandboxed application, manifest parity")
+                def migrate(*flags):
+                    return subprocess.run([str(runner), *flags, release], env=runner_environment, capture_output=True, text=True)
+                try:
+                    refused = migrate()
+                    assert refused.returncode != 0 and "2 migrations are pending" in refused.stderr, "unreviewed migrations accepted"
+                    for flags in [["--dry-run"], []]:
+                        result = migrate("--expect-pending", "2", *flags)
+                        assert result.returncode == 0, "backup-verified migration runner failed: " + result.stderr
+                    assert "already_current" in migrate().stdout
+                finally:
+                    shutil.rmtree(f"/var/backups/media-migration-{release}", ignore_errors=True)
+                    Path(f"/var/lib/media/migration-candidates/migrate-{release}").unlink(missing_ok=True)
+                print("migration_runner_checks=passed; reviewed count, backup, isolated restore, sandboxed application, manifest parity")
             with tempfile.TemporaryFile() as log:
                 process = subprocess.Popen([str(binary)], cwd=root, env=environment, stdout=log, stderr=log)
                 base = f"http://127.0.0.1:{port}"

@@ -154,7 +154,7 @@ def check_identity(stack):
         guest.post("/auth/register", {**account, **change}, 400)
     ana = stack.member("id_ana")
     guest.post("/auth/register", {**account, "email": "other@example.invalid", "username": "ID_ANA"}, 409)
-    assert stack.sql("SELECT COUNT(*) FROM email_tokens WHERE token_type='verification'") == "1"
+    assert stack.sql(f"SELECT COUNT(*) FROM email_tokens WHERE user_id='{ana.id}' AND token_type='verification'") == "1"
 
     # A username from before the current rules keeps working until it is changed.
     stack.sql(f"UPDATE users SET username='Ana Veche' WHERE id='{ana.id}'")
@@ -665,23 +665,23 @@ CHECKS = [
 
 def main():
     selected = [check for check in CHECKS if len(sys.argv) < 2 or check.__name__.removeprefix("check_") in sys.argv[1:]]
-    with disposable_stack() as stack:
-        try:
-            for check in selected:
-                before, started = stack.checks, time.monotonic()
+    for check in selected:
+        # Counts and rankings are global, so every check gets its own database.
+        with disposable_stack() as stack:
+            started = time.monotonic()
+            try:
                 check(stack)
-                print(f"{check.__name__}={stack.checks - before}; passed; {time.monotonic() - started:.1f}s", flush=True)
-        except BaseException:
-            errors = [line for line in stack.logs().splitlines() if '"ERROR"' in line and "delivery failed" not in line]
-            print("\n".join(line[:400] for line in errors[-6:]), file=sys.stderr)
-            raise
-        # Streams must not hold the process open during a restart.
-        holder = Client(stack)
-        started = time.monotonic()
-        stack.process.terminate()
-        stack.process.wait(timeout=15)
-        assert time.monotonic() - started < 10 and holder is not None
-    print("disposable_stack=removed")
+            except BaseException:
+                errors = [line for line in stack.logs().splitlines() if '"ERROR"' in line and "delivery failed" not in line]
+                print("\n".join(line[:400] for line in errors[-6:]), file=sys.stderr)
+                raise
+            print(f"{check.__name__}={stack.checks}; passed; {time.monotonic() - started:.1f}s", flush=True)
+            # Open event streams must not hold the process during a restart.
+            started = time.monotonic()
+            stack.process.terminate()
+            stack.process.wait(timeout=15)
+            assert time.monotonic() - started < 10
+    print("disposable_stacks=removed")
 
 
 if __name__ == "__main__":
