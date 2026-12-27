@@ -121,3 +121,7 @@ commit generated output, secrets, user data, logs or backups.
 Do not disclose exploitable vulnerabilities in a public issue. Report them
 privately to the repository owner with reproduction steps, affected components
 and impact. An audit does not prove the absence of flaws.
+
+## Production runtime identity
+
+Run the backend as `svc-media`. The uploads directories are owned by `svc-media:www-data` with setgid mode 2750, and upload files are 0640. Nginx retains read-only group access for authorized media delivery.
