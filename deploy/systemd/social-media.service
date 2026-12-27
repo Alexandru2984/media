@@ -8,8 +8,8 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-User=www-data
-Group=www-data
+User=svc-media
+Group=svc-media
 WorkingDirectory=/var/www/media.micutu.com/backend
 EnvironmentFile=/var/www/media.micutu.com/backend/.env
 ExecStart=/var/www/media.micutu.com/backend/social-media-backend

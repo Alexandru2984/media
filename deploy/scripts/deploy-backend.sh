@@ -206,8 +206,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-install -d -o root -g www-data -m 0750 "$candidate_root"
-install -o root -g www-data -m 0750 "$source_binary" "$candidate_binary"
+install -d -o root -g svc-media -m 0750 "$candidate_root"
+install -o root -g svc-media -m 0750 "$source_binary" "$candidate_binary"
 if [[ $(sha256sum -- "$candidate_binary" | awk '{print $1}') != "$source_hash" ]]; then
   echo "Candidate binary integrity check failed" >&2
   exit 74
@@ -216,7 +216,7 @@ fi
 # The positional parameters are intentionally expanded by the isolated shell.
 # shellcheck disable=SC2016
 systemd-run --unit="$canary_unit" --collect --service-type=exec \
-  --uid=www-data --gid=www-data --working-directory="$backend_root" \
+  --uid=svc-media --gid=svc-media --working-directory="$backend_root" \
   --property="EnvironmentFile=$environment_file" --property=TimeoutStopSec=15s \
   /bin/sh -c 'export SERVER_HOST=127.0.0.1 SERVER_PORT="$1" UPLOAD_MAINTENANCE_ENABLED=false; exec "$2"' \
   media-backend-canary "$canary_port" "$candidate_binary" >/dev/null
